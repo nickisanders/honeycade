@@ -1,9 +1,31 @@
 {
   "name": "honeycade",
   "version": "0.1.0",
-  "private": true,
+  "description": "A hidden game and fake records that catch, alert on, and lock out AI hacking agents.",
   "type": "module",
-  "description": "A hidden game that catches, alerts on and locks out AI hacking agents.",
-  "engines": { "node": ">=23.6" },
-  "scripts": { "start": "node demo/server.ts", "test": "node --test test/*.test.ts" }
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "files": ["dist", "README.md", "RESULTS.md", "ROADMAP.md", "LICENSE"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "node --test test/*.test.ts",
+    "demo": "node demo/server.ts",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": ["security", "deception", "honeypot", "canary", "ai-agents", "llm", "ai-security", "cybersecurity", "application-security", "middleware"],
+  "author": "Nicki Sanders",
+  "license": "MIT",
+  "homepage": "https://github.com/nickisanders/honeycade#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/nickisanders/honeycade.git" },
+  "bugs": { "url": "https://github.com/nickisanders/honeycade/issues" },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
 }

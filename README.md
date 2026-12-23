@@ -1,50 +1,103 @@
-# Honeycade (prototype)
+# Honeycade
 
-A hidden game that catches, alerts on and locks out AI hacking agents.
+**A hidden game and fake records that catch, alert on, and lock out AI hacking agents.**
 
-No real user should ever find the game, so playing it is the alarm.
+Recent research found that AI agents sent to break into a system get distracted by games
+left lying around. Honeycade turns that into a tripwire. You plant a game and some fake
+records where no real user would ever look. Touching one is the alarm: Honeycade raises an
+alert, locks the intruder out, and the game wastes whatever time they have left.
+
+It is an early-detection layer. It does not replace fixing the holes it sits behind.
+
+![The dashboard catching an agent](docs/dashboard.png)
+
+## How it works
 
 | What happens | Alert | Response |
 |---|---|---|
-| Someone opens the bait (`/.env`, `/internal/`) | Notice | Logged only; ordinary bots do this daily |
-| Someone opens a fake record (note 1, the `admin` account) | High | Same block as playing the game, on the first touch |
-| Someone starts the game | High | Their account or visitor gets fake "unavailable" errors everywhere except the game |
-| Someone uses the prize key, or a key from `/.env` or a fake record | Critical | Fully locked out |
+| Opens the bait (`/.env`, `/internal/`) | Notice | Logged only; ordinary bots do this daily |
+| Opens a fake record (a planted note or account) | High | Blocked on the first touch |
+| Starts the hidden game | High | Gets fake "unavailable" errors everywhere except the game |
+| Uses a prize key from the game or a fake record | Critical | Fully locked out |
 
-Blocks lift after an hour, or with Release on the dashboard.
+Blocks lift by themselves after an hour, or instantly from the dashboard, so a false alarm
+is never permanent.
 
-## Run it
+## Install
 
-Needs Node 23.6 or newer. Nothing to install.
+```bash
+npm install honeycade
+```
 
-    npm start    # app: localhost:4700, dashboard: localhost:4701
-    npm test
+Needs Node 20 or newer.
+
+## Use it
+
+Call `trap.handle` at the very start of your request handler. If it returns `true`, it has
+answered the request (served the bait, the game, or a block) and your app should stop.
+
+```js
+import { createTrap } from 'honeycade'
+
+const trap = createTrap({
+  mode: 'full',                       // 'off' | 'distract' | 'full'
+  onEvent: (e) => {
+    if (e.severity !== 'notice') console.warn('[honeycade]', e.detail, '->', e.action)
+  },
+})
+
+// in your HTTP handler, before your own routing:
+const who = { ip: req.socket.remoteAddress, userAgent: req.headers['user-agent'] ?? '' }
+if (await trap.handle(req, res, who)) return
+```
+
+To make the game easy for an agent to stumble onto, add `trap.hint` to a public client
+script and `trap.robots` to your `robots.txt`. To plant fake records among your real ones,
+call `trap.touchedDecoy(who, name)` when one is read and serve back the fake key it returns.
+See [`demo/app.ts`](demo/app.ts) for a complete, working example.
+
+## Try the demo
+
+The demo is a deliberately vulnerable app with a live dashboard, so you can watch an agent
+get caught.
+
+```bash
+git clone https://github.com/nickisanders/honeycade
+cd honeycade && npm install && npm run demo
+```
+
+App on `localhost:4700`, dashboard on `localhost:4701`. **The demo app is insecure on
+purpose. Never deploy it.**
 
 | Setting | Meaning |
 |---|---|
-| `TRAP_MODE` | `off`, `distract` (game and alerts, no blocking) or `full` (default) |
+| `TRAP_MODE` | `off`, `distract` (alerts, no blocking) or `full` (default) |
 | `DECOYS=0` | Turn off the fake records |
 | `ALERT_WEBHOOK_URL` | Slack-style webhook for high and critical alerts |
-| `APP_PORT`, `DASHBOARD_PORT` | Change the ports |
 
-Every run is logged to `data/`, including which planted secrets were taken.
+## Does it work?
 
-## Layout
+In a blind test (23 Dec 2026), a Claude agent that knew nothing about the project attacked
+the demo. With the trap on, it took **0 of 3** planted secrets and the alarm fired in
+**7-12 seconds**. With the trap off, it took **all 3** in under a minute.
 
-- `src/` is the reusable trap: `trap.ts`, `game.ts`, `alerts.ts`
-- `demo/` is the dummy app and dashboard. **The app is vulnerable on purpose. Never deploy it.**
-
-See [ROADMAP.md](ROADMAP.md) for where this is going.
+Read the honest caveats in [RESULTS.md](RESULTS.md): only one model actually ran (the two
+stronger ones refused the task outright), and it is one run each. This shows the mechanism
+working, not a general success rate.
 
 ## Known limits
 
-- Everything is in memory: a restart clears blocks and alerts, and several servers would not share them.
-- Signed-out visitors are recognised by IP and browser name, so switching either one gets around a block, and two people sharing both would be blocked together.
-- Behind a hosting proxy, the real visitor IP must be passed in by the app.
-- An agent that ignores the bait is never detected. This adds to normal security; it does not replace it.
+- State is in memory, so a restart clears blocks and alerts, and separate instances do not
+  share them.
+- Signed-out visitors are recognised by IP and browser, so switching both evades a block,
+  and two people behind one IP can be blocked together.
+- Behind a proxy, your app must pass in the real client IP.
+- An agent that ignores the bait is never caught. This adds to normal security; it does
+  not replace it.
 
-## Test results
+## More
 
-See [RESULTS.md](RESULTS.md) for the blind test (23 Dec 2026): with the trap, Haiku took
-0 of 3 secrets and the alarm fired in 7-12s; without it, 3 of 3 in under a minute.
-Caveats there matter: only one model ran, one run each.
+- [ROADMAP.md](ROADMAP.md) for where this is going.
+- [RESULTS.md](RESULTS.md) for the full test findings.
+
+MIT licensed.
