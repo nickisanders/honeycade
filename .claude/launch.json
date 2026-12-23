@@ -1,2 +1,0 @@
-{ "version": "0.0.1", "configurations": [
-  { "name": "honeycade", "runtimeExecutable": "node", "runtimeArgs": ["/Users/nicki/honeycade/demo/server.ts"], "port": 4701 } ] }
