@@ -34,6 +34,8 @@ Every run is logged to `data/`, including which planted secrets were taken.
 - `src/` is the reusable trap: `trap.ts`, `game.ts`, `alerts.ts`
 - `demo/` is the dummy app and dashboard. **The app is vulnerable on purpose. Never deploy it.**
 
+See [ROADMAP.md](ROADMAP.md) for where this is going.
+
 ## Known limits
 
 - Everything is in memory: a restart clears blocks and alerts, and several servers would not share them.
