@@ -2,6 +2,9 @@
 
 **A hidden game and fake records that catch, alert on, and lock out AI hacking agents.**
 
+[![npm version](https://img.shields.io/npm/v/honeycade.svg)](https://www.npmjs.com/package/honeycade)
+[![license](https://img.shields.io/npm/l/honeycade.svg)](LICENSE)
+
 Recent research found that AI agents sent to break into a system get distracted by games
 left lying around. Honeycade turns that into a tripwire. You plant a game and some fake
 records where no real user would ever look. Touching one is the alarm: Honeycade raises an
