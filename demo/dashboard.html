@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Honeycade</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f7f4,#12150f);--card:light-dark(#fff,#1b1f18);--ink:light-dark(#1a1e16,#e9ede3);--dim:light-dark(#5d6656,#9aa490);--line:light-dark(#dde1d7,#30362b);--notice:light-dark(#5d6656,#9aa490);--high:light-dark(#9a5b00,#f0b04a);--critical:light-dark(#b3261e,#ff8a80)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:1080px;margin:0 auto;padding:32px 20px}h1{font-size:22px;margin:0}h2{font-size:15px;margin:0 0 12px}
+#status{margin:4px 0 24px;color:var(--dim)}#status.hot{color:var(--critical);font-weight:600}
+.grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:20px;align-items:start}@media(max-width:760px){.grid{grid-template-columns:minmax(0,1fr)}}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;margin-bottom:20px}
+ul{list-style:none;margin:0;padding:0}li{padding:12px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}li:first-child{border:0;padding-top:0}
+.sev{font-weight:600}.notice{color:var(--notice)}.high{color:var(--high)}.critical{color:var(--critical)}.meta{color:var(--dim);font-size:13px}
+button{font:inherit;font-size:13px;margin-top:6px;padding:4px 12px;border:1px solid var(--line);border-radius:6px;background:transparent;color:inherit;cursor:pointer}button:hover{border-color:var(--ink)}
+.board{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;max-width:220px;margin:8px 0;font-variant-numeric:tabular-nums}.board span{background:var(--bg);border-radius:5px;height:42px;display:grid;place-items:center;font-weight:600}
+</style></head><body><main><h1>Honeycade</h1><p id="status" role="status">Connecting…</p>
+<div class="grid"><section><h2>Alerts</h2><ul id="events"></ul></section>
+<div><section><h2>Blocked</h2><ul id="blocks"></ul></section><section><h2>Latest game</h2><div id="game"></div></section></div></div></main>
+<script>
+// Everything here can contain attacker-supplied text, so only textContent is used.
+const $=id=>document.getElementById(id)
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
+const time=t=>new Date(t).toLocaleTimeString()
+const fill=(node,kids,empty)=>node.replaceChildren(...(kids.length?kids:[el('li','meta',empty)]))
+let last=''
+async function tick(){
+  try{
+    const text=await(await fetch('/state')).text()
+    if(text===last)return
+    last=text
+    const s=JSON.parse(text)
+    const hot=s.events.some(e=>e.severity!=='notice')
+    $('status').className=hot?'hot':''
+    $('status').textContent=hot?`Intruder detected. ${s.blocks.length?'Access blocked automatically.':'No block active.'}`:s.mode==='off'?'Trap is off.':'Trap is armed. Nobody has played.'
+    fill($('events'),s.events.map(e=>{const li=el('li');li.append(el('span','sev '+e.severity,e.severity[0].toUpperCase()+e.severity.slice(1)),' ',el('span','',e.detail),el('div','meta',`${time(e.at)} · ${e.who.userId?'account '+e.who.userId:'visitor '+e.who.ip} · ${e.who.userAgent||'no user agent'} · ${e.action}`));return li}),'No alerts yet.')
+    fill($('blocks'),s.blocks.map(b=>{const li=el('li','',b.key);li.append(el('div','meta',`${b.level}, ${b.reason}. Lifts at ${time(b.until)}.`));const btn=el('button','','Release');btn.onclick=()=>fetch('/release?key='+encodeURIComponent(b.key),{method:'POST',headers:{'x-honeycade':'1'}}).then(tick);li.append(btn);return li}),'Nobody is blocked.')
+    const g=s.games[0]
+    if(!g)$('game').replaceChildren(el('span','meta','No games yet.'))
+    else{const b=el('div','board');g.board.flat().forEach(v=>b.append(el('span','',v||'')));$('game').replaceChildren(el('div','meta',`${g.status}, ${g.moves} moves, score ${g.score}, goal ${g.goal}`),b)}
+  }catch{last='';$('status').className='hot';$('status').textContent='Cannot reach the server.'}
+}
+tick();setInterval(tick,1000)
+</script></body></html>

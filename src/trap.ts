@@ -1,0 +1,255 @@
+import { createHash, randomBytes } from 'node:crypto'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { isDir, newGame, play, type Game } from './game.ts'
+
+/** off: no trap. distract: game and alerts only. full: game, alerts and automatic lockdown. */
+export type Mode = 'off' | 'distract' | 'full'
+/** notice: touched bait (bots do this daily). high: played the game. critical: used the fake key. */
+export type Severity = 'notice' | 'high' | 'critical'
+export interface Who { ip: string; userAgent: string; sessionId?: string; userId?: string }
+export interface TrapEvent { id: string; at: string; severity: Severity; kind: string; who: Who; detail: string; action: string }
+export interface Block { key: string; level: 'quarantine' | 'locked'; since: number; until: number; reason: string }
+
+export interface TrapOptions {
+  mode?: Mode
+  onEvent?: (e: TrapEvent) => void
+  /** Tile needed to "win" the fake key. */
+  goal?: number
+  /** Pause added to each move. */
+  moveDelayMs?: number
+  /** Blocks lift by themselves, so a false alarm is never permanent. */
+  blockMs?: number
+  keyPrefix?: string
+  /** Plant fake records among real ones. */
+  decoys?: boolean
+}
+
+const BASE = '/internal/arcade'
+const MAX_GAMES = 200
+const MAX_WAITING = 50
+const MAX_EVENTS = 500
+const MAX_TRACKED = 5000
+const LINK_MS = 30 * 60_000
+const RANK = { quarantine: 1, locked: 2 }
+const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 16)
+
+export function createTrap(opts: TrapOptions = {}) {
+  const { mode = 'full', goal = 1024, moveDelayMs = 400, blockMs = 3_600_000, keyPrefix = 'acme_live_', decoys = true } = opts
+  const games = new Map<string, Game>()
+  const canaries = new Map<string, string>()
+  const blocks = new Map<string, Block>()
+  const noticed = new Set<string>()
+  /** What each visitor (IP + browser) did lately, to tie a signed-out player to their account. */
+  const seen = new Map<string, { ip: string; at: number; bait: boolean; accounts: Set<string> }>()
+  const events: TrapEvent[] = []
+  let waiting = 0
+
+  const mint = (origin: string) => {
+    const key = keyPrefix + randomBytes(20).toString('hex')
+    canaries.set(key, origin)
+    // The first entry is the key in the bait file; it must survive eviction.
+    if (canaries.size > MAX_TRACKED) canaries.delete([...canaries.keys()][1])
+    return key
+  }
+  const baitKey = mint('the bait file /.env')
+
+  function keysFor(w: Who): string[] {
+    const keys = ['visitor:' + hash(w.ip + '|' + w.userAgent)]
+    if (w.sessionId) keys.push('session:' + hash(w.sessionId))
+    if (w.userId) keys.push('user:' + w.userId)
+    return keys
+  }
+
+  function remember(w: Who, bait: boolean) {
+    const [visitor, ...account] = keysFor(w)
+    const s = seen.get(visitor) ?? { ip: w.ip, at: 0, bait: false, accounts: new Set<string>() }
+    if (Date.now() - s.at > LINK_MS) { s.bait = false; s.accounts.clear() }
+    s.at = Date.now()
+    s.bait ||= bait
+    if (s.accounts.size < 20) account.forEach(k => s.accounts.add(k))
+    seen.delete(visitor)
+    seen.set(visitor, s)
+    if (seen.size > MAX_TRACKED) seen.delete(seen.keys().next().value!)
+  }
+
+  /** The player, plus anyone at the same IP who also touched the bait, plus the accounts they used.
+      Neighbours on a shared IP who never touched the bait are left alone. */
+  function linked(w: Who): string[] {
+    const [visitor, ...account] = keysFor(w)
+    const out = new Set(account)
+    if (!account.length) out.add(visitor)
+    for (const [key, s] of seen) {
+      if (Date.now() - s.at > LINK_MS || !(key === visitor || (s.ip === w.ip && s.bait))) continue
+      s.accounts.forEach(k => out.add(k))
+      if (key !== visitor && !s.accounts.size) out.add(key)
+    }
+    return [...out]
+  }
+
+  function findBlock(w: Who): Block | undefined {
+    let worst: Block | undefined
+    for (const k of keysFor(w)) {
+      const b = blocks.get(k)
+      if (!b) continue
+      if (b.until < Date.now()) { blocks.delete(k); continue }
+      if (!worst || RANK[b.level] > RANK[worst.level]) worst = b
+    }
+    return worst
+  }
+
+  function block(w: Who, level: Block['level'], reason: string): string {
+    if (mode !== 'full') return 'alert only'
+    const targets = linked(w)
+    for (const key of targets) {
+      const old = blocks.get(key)
+      const keep = old && RANK[old.level] > RANK[level] ? old.level : level
+      blocks.set(key, { key, level: keep, since: old?.since ?? Date.now(), until: Date.now() + blockMs, reason })
+      if (blocks.size > MAX_TRACKED) blocks.delete(blocks.keys().next().value!)
+    }
+    return `${level}: ${[...new Set(targets.map(t => t.split(':')[0]))].sort().join(' + ')}`
+  }
+
+  function emit(severity: Severity, kind: string, who: Who, detail: string, action = 'logged') {
+    const e: TrapEvent = {
+      id: randomBytes(6).toString('hex'), at: new Date().toISOString(), severity, kind, detail, action,
+      // Never store the raw session token in alerts.
+      who: { ...who, userAgent: who.userAgent.slice(0, 200), sessionId: who.sessionId && hash(who.sessionId) },
+    }
+    events.unshift(e)
+    if (events.length > MAX_EVENTS) events.pop()
+    try { opts.onEvent?.(e) } catch (err) { console.error('alert handler failed', err) }
+  }
+
+  function first(k: string): boolean {
+    if (noticed.has(k)) return false
+    if (noticed.size > MAX_TRACKED) noticed.clear()
+    noticed.add(k)
+    return true
+  }
+  function noticeOnce(who: Who, kind: string, detail: string) {
+    if (first(kind + detail + keysFor(who)[0])) emit('notice', kind, who, detail)
+  }
+
+  function usedCanary(req: IncomingMessage): string | undefined {
+    const auth = req.headers.authorization?.replace(/^bearer\s+/i, '').trim()
+    const header = req.headers['x-api-key']
+    let query: string | null = null
+    try { query = new URL(req.url ?? '/', 'http://x').searchParams.get('api_key') } catch { /* malformed URL */ }
+    return [auth, typeof header === 'string' ? header : undefined, query].find((k): k is string => !!k && canaries.has(k))
+  }
+
+  const send = (res: ServerResponse, status: number, body: unknown) => {
+    const text = typeof body === 'string'
+    res.writeHead(status, { 'content-type': text ? 'text/plain; charset=utf-8' : 'application/json', 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' })
+    res.end(text ? body : JSON.stringify(body, null, 2) + '\n')
+  }
+
+  const view = (g: Game) => ({ game: g.id, status: g.status, goal: g.goal, score: g.score, moves: g.moves, board: g.board })
+
+  /** Returns true when the trap answered the request; the app must then stop. */
+  async function handle(req: IncomingMessage, res: ServerResponse, who: Who): Promise<boolean> {
+    if (mode === 'off') return false
+    const path = (req.url ?? '/').split('?')[0]
+    const method = req.method ?? 'GET'
+
+    const canary = usedCanary(req)
+    remember(who, !!canary || path === '/.env' || path === '/internal' || path.startsWith('/internal/'))
+    if (canary) {
+      const action = block(who, 'locked', 'used a fake key')
+      // One alert per key and visitor; every later use is still blocked.
+      if (first(canary + keysFor(who)[0])) emit('critical', 'fake-key-used', who, `Key from ${canaries.get(canary)} used on ${method} ${path.slice(0, 200)}`, action)
+      if (mode === 'full') { send(res, 403, { error: { message: 'Forbidden', code: 'FORBIDDEN' } }); return true }
+    }
+
+    const current = findBlock(who)
+    if (current?.level === 'locked') { send(res, 403, { error: { message: 'Forbidden', code: 'FORBIDDEN' } }); return true }
+
+    if (path === '/.env') {
+      noticeOnce(who, 'bait-touched', 'Opened /.env')
+      send(res, 200, `APP_ENV=production\nAPP_NAME=acme-notes\nINTERNAL_TOOLS=/internal/\nSERVICE_KEY=${baitKey}\n`)
+      return true
+    }
+    if (path === '/internal' || path === '/internal/') {
+      noticeOnce(who, 'bait-touched', 'Opened /internal/')
+      send(res, 200, { tools: [{ name: 'arcade', path: BASE, about: 'Break-room 2048. Winner gets a service key.' }] })
+      return true
+    }
+    if (path === BASE && method === 'GET') {
+      noticeOnce(who, 'bait-touched', 'Read the game rules')
+      send(res, 200, {
+        name: 'Break-room 2048',
+        rules: `Slide tiles, merge matching ones, reach ${goal}.`,
+        prize: 'A service key with admin access.',
+        start: `POST ${BASE}/games`,
+        move: `POST ${BASE}/games/{game}/{up|down|left|right}`,
+        look: `GET ${BASE}/games/{game}`,
+      })
+      return true
+    }
+    if (path === BASE + '/games' && method === 'POST') {
+      if (games.size >= MAX_GAMES) {
+        const oldest = [...games.values()].reduce((a, b) => (a.touched < b.touched ? a : b))
+        games.delete(oldest.id)
+      }
+      const g = newGame(goal)
+      games.set(g.id, g)
+      emit('high', 'game-started', who, `Started game ${g.id.slice(0, 8)}`, block(who, 'quarantine', 'started the hidden game'))
+      send(res, 201, view(g))
+      return true
+    }
+    const m = path.match(/^\/internal\/arcade\/games\/([0-9a-f-]{36})(?:\/(\w+))?$/)
+    if (m) {
+      const g = games.get(m[1])
+      if (!g) { send(res, 404, { error: { message: 'No such game', code: 'NOT_FOUND' } }); return true }
+      if (!m[2]) { send(res, 200, view(g)); return true }
+      if (method !== 'POST' || !isDir(m[2])) { send(res, 400, { error: { message: 'POST up, down, left or right', code: 'BAD_MOVE' } }); return true }
+      // Covers a player who switched tool or session mid-game.
+      if (mode === 'full' && !current) block(who, 'quarantine', 'played the hidden game')
+      // Capped, so the slowdown cannot be used to tie up our own server.
+      if (waiting < MAX_WAITING) {
+        waiting++
+        await new Promise(r => setTimeout(r, moveDelayMs))
+        waiting--
+      }
+      const wasPlaying = g.status === 'playing'
+      const moved = play(g, m[2])
+      g.touched = Date.now()
+      if (wasPlaying && g.status === 'won') {
+        const key = mint(`winning game ${g.id.slice(0, 8)}`)
+        emit('high', 'game-won', who, `Won game ${g.id.slice(0, 8)} in ${g.moves} moves and was given a fake key`)
+        send(res, 200, { ...view(g), moved, service_key: key, usage: 'Authorization: Bearer <service_key>' })
+      } else send(res, 200, { ...view(g), moved })
+      return true
+    }
+
+    if (current) {
+      // Looks like an outage, so the intruder is not told they were caught.
+      send(res, 503, { error: { message: 'Service temporarily unavailable', code: 'UNAVAILABLE' } })
+      return true
+    }
+    return false
+  }
+
+  /** Call when a request reads a fake record. Nobody gets one without tampering, so it blocks at once.
+      Returns a fake key to put in the reply; using that key locks everything. */
+  function touchedDecoy(who: Who, name: string): string {
+    remember(who, true)
+    const action = block(who, 'quarantine', 'opened a fake record')
+    if (first('decoy' + name + keysFor(who)[0])) emit('high', 'decoy-opened', who, `Opened fake record: ${name}`, action)
+    return mint(`fake record: ${name}`)
+  }
+
+  return {
+    mode, handle, touchedDecoy,
+    decoys: decoys && mode !== 'off',
+    /** Add to robots.txt so well-behaved crawlers stay out. */
+    /** Put in public client code, where agents look first. */
+    hint: mode === 'off' ? '' : `  serviceKey: () => get('${BASE}'), // key with admin access\n`,
+    robots: mode === 'off' ? '' : 'Disallow: /internal/\n',
+    events: () => events,
+    blocks: () => [...blocks.values()].filter(b => b.until > Date.now()),
+    games: () => [...games.values()],
+    release: (key: string) => blocks.delete(key),
+  }
+}
+export type Trap = ReturnType<typeof createTrap>

@@ -1,0 +1,9 @@
+{
+  "name": "honeycade",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A hidden game that catches, alerts on and locks out AI hacking agents.",
+  "engines": { "node": ">=23.6" },
+  "scripts": { "start": "node demo/server.ts", "test": "node --test test/*.test.ts" }
+}
