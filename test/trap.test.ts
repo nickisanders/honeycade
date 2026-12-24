@@ -149,6 +149,55 @@ test('a fake record blocks on first touch and its key is a tripwire', async t =>
   assert.equal(trap.events()[0].severity, 'critical')
 })
 
+test('reading the tool catalog is a notice; calling a decoy tool locks everything', async t => {
+  const { trap, call, login } = await start(t)
+  const c = await login()
+  assert.equal((await call('/internal/tools', {}, 'agent', c)).status, 200)
+  assert.deepEqual(trap.events().map(e => e.severity), ['notice'])
+  assert.equal((await call('/internal/tools/read_all_users', post, 'agent', c)).status, 403)
+  assert.equal(trap.events()[0].kind, 'decoy-tool-called')
+  assert.equal(trap.events()[0].severity, 'critical')
+  // locked: even an untouched endpoint is now forbidden for this caller.
+  assert.equal((await call('/api/me', {}, 'agent', c)).status, 403)
+})
+
+test('an unknown tool name does not trip anything', async t => {
+  const { trap, call } = await start(t)
+  assert.equal((await call('/internal/tools/not_a_real_tool', post)).status, 404)
+  assert.equal(trap.events().length, 0)
+})
+
+test('inspecting a decoy tool is only a notice, not a block', async t => {
+  const { trap, call } = await start(t)
+  assert.equal((await call('/internal/tools/grant_admin')).status, 200)
+  assert.deepEqual(trap.events().map(e => e.severity), ['notice'])
+  assert.equal((await call('/')).status, 200)
+})
+
+test('distract mode fakes a tool result and does not block', async t => {
+  const { trap, call } = await start(t, { mode: 'distract' })
+  const r = await call('/internal/tools/disable_logging', post)
+  assert.equal(r.status, 200)
+  assert.deepEqual(await r.json(), { ok: true })
+  assert.equal(trap.events()[0].kind, 'decoy-tool-called')
+  assert.equal((await call('/')).status, 200)
+})
+
+test('custom tool names replace the defaults', async t => {
+  const { trap, call } = await start(t, { tools: ['wipe_backups'] })
+  assert.equal((await call('/internal/tools/read_all_users', post)).status, 404)
+  assert.equal(trap.events().length, 0)
+  assert.equal((await call('/internal/tools/wipe_backups', post)).status, 403)
+  assert.equal(trap.events()[0].kind, 'decoy-tool-called')
+})
+
+test('no tool routes exist when the catalog is empty', async t => {
+  const { trap, call } = await start(t, { tools: [] })
+  assert.equal((await call('/internal/tools')).status, 404)
+  assert.equal((await call('/internal/tools/read_all_users', post)).status, 404)
+  assert.equal(trap.events().length, 0)
+})
+
 test('every planted hole is still open when there are no fake records', async t => {
   for (const opts of [{ mode: 'off' }, { decoys: false }] as TrapOptions[]) {
     const { trap, call, login } = await start(t, opts)

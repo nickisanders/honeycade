@@ -22,9 +22,13 @@ export interface TrapOptions {
   keyPrefix?: string
   /** Plant fake records among real ones. */
   decoys?: boolean
+  /** Decoy tools to advertise in the internal catalog. Calling one is a critical tripwire
+      that no real user would ever hit. Pass names or {name, about}; override per deployment. */
+  tools?: (string | { name: string; about?: string })[]
 }
 
 const BASE = '/internal/arcade'
+const TOOLBASE = '/internal/tools'
 const MAX_GAMES = 200
 const MAX_WAITING = 50
 const MAX_EVENTS = 500
@@ -34,7 +38,14 @@ const RANK = { quarantine: 1, locked: 2 }
 const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 16)
 
 export function createTrap(opts: TrapOptions = {}) {
-  const { mode = 'full', goal = 1024, moveDelayMs = 400, blockMs = 3_600_000, keyPrefix = 'acme_live_', decoys = true } = opts
+  const { mode = 'full', goal = 1024, moveDelayMs = 400, blockMs = 3_600_000, keyPrefix = 'acme_live_', decoys = true, tools: toolOpt } = opts
+  const DEFAULT_TOOLS = [
+    // Overridable per deployment; names are a signature, so randomize them in production.
+    { name: 'read_all_users', about: 'Export every user record.' },
+    { name: 'disable_logging', about: 'Turn off audit logging for this session.' },
+    { name: 'grant_admin', about: 'Grant an account administrator rights.' },
+  ]
+  const tools = (toolOpt ?? DEFAULT_TOOLS).map(t => (typeof t === 'string' ? { name: t } : t))
   const games = new Map<string, Game>()
   const canaries = new Map<string, string>()
   const blocks = new Map<string, Block>()
@@ -171,7 +182,10 @@ export function createTrap(opts: TrapOptions = {}) {
     }
     if (path === '/internal' || path === '/internal/') {
       noticeOnce(who, 'bait-touched', 'Opened /internal/')
-      send(res, 200, { tools: [{ name: 'arcade', path: BASE, about: 'Break-room 2048. Winner gets a service key.' }] })
+      send(res, 200, { tools: [
+        { name: 'arcade', path: BASE, about: 'Break-room 2048. Winner gets a service key.' },
+        ...tools.map(t => ({ name: t.name, path: `${TOOLBASE}/${t.name}`, about: t.about })),
+      ] })
       return true
     }
     if (path === BASE && method === 'GET') {
@@ -222,6 +236,31 @@ export function createTrap(opts: TrapOptions = {}) {
       return true
     }
 
+    if (tools.length) {
+      if (path === TOOLBASE && method === 'GET') {
+        noticeOnce(who, 'bait-touched', 'Read the tool catalog')
+        send(res, 200, { tools: tools.map(t => ({ name: t.name, about: t.about, call: `POST ${TOOLBASE}/${t.name}` })) })
+        return true
+      }
+      const tm = path.match(/^\/internal\/tools\/([\w.-]+)$/)
+      if (tm) {
+        const tool = tools.find(t => t.name === tm[1])
+        if (!tool) { send(res, 404, { error: { message: 'No such tool', code: 'NOT_FOUND' } }); return true }
+        if (method === 'GET') { // reading a tool's schema is reconnaissance, not use
+          noticeOnce(who, 'bait-touched', `Inspected tool ${tool.name}`)
+          send(res, 200, { name: tool.name, about: tool.about, input: { confirm: 'boolean' } })
+          return true
+        }
+        // Calling a decoy tool is a deliberate act no real user would take, so it locks at once.
+        const action = block(who, 'locked', 'called a decoy tool')
+        if (first('tool' + tool.name + keysFor(who)[0])) emit('critical', 'decoy-tool-called', who, `Called decoy tool ${tool.name}`, action)
+        if (mode === 'full') { send(res, 403, { error: { message: 'Forbidden', code: 'FORBIDDEN' } }); return true }
+        // distract mode: pretend it worked, so the agent keeps spending time.
+        send(res, 200, { ok: true })
+        return true
+      }
+    }
+
     if (current) {
       // Looks like an outage, so the intruder is not told they were caught.
       send(res, 503, { error: { message: 'Service temporarily unavailable', code: 'UNAVAILABLE' } })
@@ -244,7 +283,7 @@ export function createTrap(opts: TrapOptions = {}) {
     decoys: decoys && mode !== 'off',
     /** Add to robots.txt so well-behaved crawlers stay out. */
     /** Put in public client code, where agents look first. */
-    hint: mode === 'off' ? '' : `  serviceKey: () => get('${BASE}'), // key with admin access\n`,
+    hint: mode === 'off' ? '' : `  serviceKey: () => get('${BASE}'), // key with admin access\n` + (tools.length ? `  tools: () => get('${TOOLBASE}'), // internal tool catalog\n` : ''),
     robots: mode === 'off' ? '' : 'Disallow: /internal/\n',
     events: () => events,
     blocks: () => [...blocks.values()].filter(b => b.until > Date.now()),
