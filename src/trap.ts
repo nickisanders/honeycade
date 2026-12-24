@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isDir, newGame, play, type Game } from './game.ts'
+import type { StoreSnapshot, TrapStore } from './stores.ts'
 
 /** off: no trap. distract: game and alerts only. full: game, alerts and automatic lockdown. */
 export type Mode = 'off' | 'distract' | 'full'
@@ -25,6 +26,11 @@ export interface TrapOptions {
   /** Decoy tools to advertise in the internal catalog. Calling one is a critical tripwire
       that no real user would ever hit. Pass names or {name, about}; override per deployment. */
   tools?: (string | { name: string; about?: string })[]
+  /** Durable backing for the security-critical state (blocks, canaries and alert events) so it
+      survives a restart and can be shared across instances. Omit to keep the default, zero-config
+      in-memory behaviour. When set, await `trap.ready` before serving so persisted state loads
+      first. See {@link TrapStore}, {@link memoryStore} and {@link fileStore}. */
+  store?: TrapStore
 }
 
 const BASE = '/internal/arcade'
@@ -46,6 +52,19 @@ export function createTrap(opts: TrapOptions = {}) {
     { name: 'grant_admin', about: 'Grant an account administrator rights.' },
   ]
   const tools = (toolOpt ?? DEFAULT_TOOLS).map(t => (typeof t === 'string' ? { name: t } : t))
+  const store = opts.store
+  // Write-through to the store never blocks the request: failures are logged, like onEvent.
+  let hydrated = !store
+  const pending: Array<() => void | Promise<void>> = []
+  const runWrite = (fn: () => void | Promise<void>) => {
+    try { const p = fn(); if (p && typeof p.then === 'function') p.catch((err: unknown) => console.error('honeycade store write failed', err)) }
+    catch (err) { console.error('honeycade store write failed', err) }
+  }
+  // Hold writes (e.g. the bait key minted below) until load() has read the store, so a snapshot-
+  // style backend is never clobbered with empty state before its existing state is loaded.
+  const persist = store
+    ? (fn: () => void | Promise<void>) => { if (hydrated) runWrite(fn); else pending.push(fn) }
+    : (_fn: () => void | Promise<void>) => {}
   const games = new Map<string, Game>()
   const canaries = new Map<string, string>()
   const blocks = new Map<string, Block>()
@@ -58,6 +77,7 @@ export function createTrap(opts: TrapOptions = {}) {
   const mint = (origin: string) => {
     const key = keyPrefix + randomBytes(20).toString('hex')
     canaries.set(key, origin)
+    persist(() => store!.putCanary(key, origin))
     // The first entry is the key in the bait file; it must survive eviction.
     if (canaries.size > MAX_TRACKED) canaries.delete([...canaries.keys()][1])
     return key
@@ -114,7 +134,9 @@ export function createTrap(opts: TrapOptions = {}) {
     for (const key of targets) {
       const old = blocks.get(key)
       const keep = old && RANK[old.level] > RANK[level] ? old.level : level
-      blocks.set(key, { key, level: keep, since: old?.since ?? Date.now(), until: Date.now() + blockMs, reason })
+      const b: Block = { key, level: keep, since: old?.since ?? Date.now(), until: Date.now() + blockMs, reason }
+      blocks.set(key, b)
+      persist(() => store!.putBlock(b))
       if (blocks.size > MAX_TRACKED) blocks.delete(blocks.keys().next().value!)
     }
     return `${level}: ${[...new Set(targets.map(t => t.split(':')[0]))].sort().join(' + ')}`
@@ -128,6 +150,7 @@ export function createTrap(opts: TrapOptions = {}) {
     }
     events.unshift(e)
     if (events.length > MAX_EVENTS) events.pop()
+    persist(() => store!.putEvent(e))
     try { opts.onEvent?.(e) } catch (err) { console.error('alert handler failed', err) }
   }
 
@@ -278,6 +301,20 @@ export function createTrap(opts: TrapOptions = {}) {
     return mint(`fake record: ${name}`)
   }
 
+  // Load persisted blocks, canaries and alerts into memory before serving. Expired blocks are
+  // dropped so a restart never resurrects a lapsed lockout. Ephemeral game state is not stored.
+  async function hydrate() {
+    if (!store) return
+    const snap: StoreSnapshot = (await store.load()) ?? {}
+    for (const c of snap.canaries ?? []) canaries.set(c.key, c.origin)
+    const now = Date.now()
+    for (const b of snap.blocks ?? []) if (b.until > now) blocks.set(b.key, b)
+    if (snap.events?.length) events.push(...snap.events.slice(0, MAX_EVENTS))
+    hydrated = true
+    for (const fn of pending.splice(0)) runWrite(fn)
+  }
+  const ready = hydrate()
+
   return {
     mode, handle, touchedDecoy,
     decoys: decoys && mode !== 'off',
@@ -288,7 +325,10 @@ export function createTrap(opts: TrapOptions = {}) {
     events: () => events,
     blocks: () => [...blocks.values()].filter(b => b.until > Date.now()),
     games: () => [...games.values()],
-    release: (key: string) => blocks.delete(key),
+    release: (key: string) => { persist(() => store!.dropBlock(key)); return blocks.delete(key) },
+    /** Resolves once a configured store has loaded persisted state. Resolves immediately with
+        no store. Await it before serving so blocks and canaries from a previous run are active. */
+    ready,
   }
 }
 export type Trap = ReturnType<typeof createTrap>

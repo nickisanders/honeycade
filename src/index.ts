@@ -2,3 +2,15 @@
 export { createTrap } from './trap.ts'
 export type { Mode, Severity, Who, TrapEvent, Block, TrapOptions, Trap } from './trap.ts'
 export { webhookAlerts } from './alerts.ts'
+
+// Structured, SIEM-friendly alert output (ECS-shaped NDJSON), sibling to webhookAlerts.
+export { siemAlerts } from './siem.ts'
+export type { SiemOptions } from './siem.ts'
+
+// Drop-in middleware for common stacks, with shared, proxy-aware client identity.
+export { honoTrap, expressTrap, extractWho, clientIp } from './adapters.ts'
+export type { HeaderGet, TrustProxy, WhoConfig, HonoTrapOptions, ExpressTrapOptions } from './adapters.ts'
+
+// Pluggable persistence so blocks, canaries and alerts survive a restart / are shared.
+export { memoryStore, fileStore } from './stores.ts'
+export type { TrapStore, StoreSnapshot } from './stores.ts'
