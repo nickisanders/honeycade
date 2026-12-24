@@ -3,6 +3,9 @@
 **A hidden game and fake records that catch, alert on, and lock out AI hacking agents.**
 
 [![npm version](https://img.shields.io/npm/v/honeycade.svg)](https://www.npmjs.com/package/honeycade)
+[![npm downloads](https://img.shields.io/npm/dm/honeycade.svg)](https://www.npmjs.com/package/honeycade)
+[![node](https://img.shields.io/node/v/honeycade.svg)](https://www.npmjs.com/package/honeycade)
+[![types](https://img.shields.io/npm/types/honeycade.svg)](https://www.npmjs.com/package/honeycade)
 [![license](https://img.shields.io/npm/l/honeycade.svg)](LICENSE)
 
 Recent research found that AI agents sent to break into a system get distracted by games
