@@ -62,6 +62,96 @@ script and `trap.robots` to your `robots.txt`. To plant fake records among your 
 call `trap.touchedDecoy(who, name)` when one is read and serve back the fake key it returns.
 See [`demo/app.ts`](demo/app.ts) for a complete, working example.
 
+## Drop-in middleware
+
+Instead of wiring `handle` by hand, mount an adapter for your stack. Each one builds `who`
+the same way, works out the real client IP, calls the core, and short-circuits the response
+when the trap answered — your routes never run for a trapped request.
+
+```js
+// Hono (the trap's own stack)
+import { Hono } from 'hono'
+import { createTrap, honoTrap } from 'honeycade'
+
+const trap = createTrap()
+const app = new Hono()
+app.use('*', honoTrap(trap, { trustProxy: 1 })) // before your routes
+```
+
+```js
+// Express
+import express from 'express'
+import { createTrap, expressTrap } from 'honeycade'
+
+const trap = createTrap()
+const app = express()
+app.use(expressTrap(trap, { trustProxy: 1 })) // at the app root, before your routes
+```
+
+### The real client IP behind a proxy
+
+`who.ip` is how a signed-out intruder is recognised, so it has to be the real client, not
+your load balancer. `trustProxy` controls how `X-Forwarded-For` / `X-Real-IP` are read:
+
+| `trustProxy` | Client IP used |
+|---|---|
+| `false` (default) | the socket address; forwarded headers ignored (they are spoofable) |
+| `true` | the left-most `X-Forwarded-For` entry (the original client) |
+| a number `N` | the entry `N` from the right — the address that entered your `N` trusted proxies |
+
+Set it to the number of proxies in front of your app (`1` for a single load balancer). Pass
+`sessionId` / `userId` callbacks to tie a block to a session or account:
+
+```js
+app.use(expressTrap(trap, {
+  trustProxy: 1,
+  sessionId: (get) => get('cookie')?.match(/sid=([\w-]+)/)?.[1],
+}))
+```
+
+`extractWho` and `clientIp` are exported too, if you wire `handle` yourself and just want the
+shared identity logic.
+
+## Persistence (survive a restart, share across instances)
+
+By default all state lives in memory, so a restart clears blocks and alerts and separate
+instances don't share them. Pass a `store` to keep the security-critical state — blocks,
+canary keys and alert events — in an external backend. Game state stays in memory (it is
+cheap to recreate and expires on its own).
+
+```js
+import { createTrap, fileStore } from 'honeycade'
+
+const trap = createTrap({ store: fileStore('./honeycade-state.json') })
+await trap.ready   // load persisted state before serving
+```
+
+`fileStore` is zero-dependency and survives a restart on a single instance. For several
+instances sharing state, implement the small async [`TrapStore`](src/stores.ts) interface
+over Redis, Postgres or Supabase — five methods (`load`, `putBlock`, `dropBlock`, `putCanary`,
+`putEvent`), each may be async. Writes are fire-and-forget, so a slow store never slows a
+response; `trap.ready` is the one thing to await before serving. `memoryStore()` is a
+reference implementation and the zero-config default.
+
+## SIEM-friendly alerts
+
+`siemAlerts` is a sink for structured logs, sibling to `webhookAlerts`. It writes one line of
+[ECS](https://www.elastic.co/guide/en/ecs/current/index.html)-shaped NDJSON per event, which
+Elastic, Splunk, Datadog and others ingest without custom parsing. Opt in via `onEvent`:
+
+```js
+import { createTrap, siemAlerts } from 'honeycade'
+
+const trap = createTrap({
+  onEvent: siemAlerts({ minSeverity: 'high', service: 'acme-notes' }), // defaults: all, stdout
+})
+```
+
+Each line carries `@timestamp`, `message`, `event.{kind,category,type,action,severity,outcome}`,
+`source.ip`, `user_agent.original`, `user.id` when known, and a `honeycade` object with the raw
+severity, kind, action and hashed session id. A lockout maps to `event.type: ["denied"]`. The
+full schema is documented on [`siemAlerts`](src/siem.ts).
+
 ## Try the demo
 
 The demo is a deliberately vulnerable app with a live dashboard, so you can watch an agent
@@ -93,11 +183,13 @@ working, not a general success rate.
 
 ## Known limits
 
-- State is in memory, so a restart clears blocks and alerts, and separate instances do not
-  share them.
+- State is in memory by default, so a restart clears blocks and alerts; pass a
+  [`store`](#persistence-survive-a-restart-share-across-instances) to keep them. Game state
+  is always in memory and does not survive a restart.
 - Signed-out visitors are recognised by IP and browser, so switching both evades a block,
   and two people behind one IP can be blocked together.
-- Behind a proxy, your app must pass in the real client IP.
+- Behind a proxy, set `trustProxy` on the middleware (or pass the real client IP) so the
+  socket address of your load balancer is not mistaken for the client.
 - An agent that ignores the bait is never caught. This adds to normal security; it does
   not replace it.
 

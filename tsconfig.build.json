@@ -16,5 +16,5 @@
     "rewriteRelativeImportExtensions": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["src/index.ts", "src/trap.ts", "src/game.ts", "src/alerts.ts"]
+  "include": ["src/index.ts", "src/trap.ts", "src/game.ts", "src/alerts.ts", "src/adapters.ts", "src/stores.ts", "src/siem.ts"]
 }
