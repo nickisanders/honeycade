@@ -15,6 +15,12 @@ replacement for fixing the holes it sits behind.
   Variety matters because models differ in what tempts them.
 - **Wider fake-record coverage.** Beyond fake notes and accounts: fake API keys, fake
   internal tools and docs, fake database rows. Every one is a first-touch tripwire.
+- **Canary secrets that alert on use.** Plant fake keys, tokens and connection strings
+  where an agent scrapes. The loud alert is when one of them is used anywhere, not just read.
+- **Tar-pit lures.** Endpoints that keep returning fake data, or an endless task, so a
+  caught agent burns its time and tokens. A real user leaves at once.
+- **Fake escalation paths.** A decoy admin panel or elevated-access flow that only
+  something probing for privilege would ever follow.
 - **Randomized traps per install.** Lure names, record IDs, timers and thresholds should
   differ per deployment so the traps cannot be fingerprinted across targets.
 - **Real-world hardening.** Move state out of memory so blocks and alerts survive a
@@ -33,6 +39,35 @@ replacement for fixing the holes it sits behind.
 - **Bigger, fairer tests.** The current blind test is one model, one run each. Expand to
   several models and repeated runs. Note: stronger models refuse this task without a
   verified-researcher setup, which itself needs documenting.
+
+## Signal and integrations
+
+The point of a honeypot is that every hit is high-signal. These keep it that way and put
+the signal where a security team already works.
+
+- **Land in the tools teams already use.** Structured log output (CEF, ECS, OCSF) and
+  connectors for the common SIEMs, plus the option to open an incident automatically on a
+  critical hit.
+- **Group a touch storm into one campaign.** Roll an intruder's actions into a single
+  incident with the full sequence, time on target and linked identities, instead of
+  twenty separate alerts.
+- **A verdict on each intruder.** Label it an automated agent, a commodity scanner, or a
+  human, with a confidence score on the alert. How the verdict is reached is kept private;
+  the label rides along with the alert.
+
+## Operability and trust
+
+Deception that silently breaks is worse than none, and it has to be safe to run near
+production.
+
+- **A console for many services.** Deploy and watch lures across a whole estate from one
+  place, rather than one local page per app.
+- **Trap inventory and health checks.** Know every trap that exists and that it is still
+  reporting, so a broken one is caught.
+- **Safe by default.** A dry-run mode that only alerts and never blocks, per-route
+  scoping, and a global kill switch.
+- **Evidence and reporting.** Capture the triggering request for incident response, and a
+  periodic report of what probed you and how the traps held up.
 
 ## Research questions (study, do not hard-code)
 
@@ -53,6 +88,7 @@ replacement for fixing the holes it sits behind.
 - The exact lure catalog and the signatures that distinguish each one.
 - Detection thresholds and the timing of blocks.
 - Per-deployment decoy patterns.
+- The agent-native lures, and the signals used to tell an automated agent from a human.
 
 These are the parts whose value depends on an attacker not knowing them. Everything above
 is direction, which is safe to share.
