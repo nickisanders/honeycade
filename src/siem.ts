@@ -61,7 +61,6 @@ export function siemAlerts(opts: SiemOptions = {}) {
         provider: service,
         module: service,
       },
-      message_severity: e.severity,
       source: { ip: e.who.ip },
       user_agent: { original: e.who.userAgent },
       ...(e.who.userId ? { user: { id: e.who.userId } } : {}),

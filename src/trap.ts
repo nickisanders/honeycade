@@ -305,13 +305,21 @@ export function createTrap(opts: TrapOptions = {}) {
   // dropped so a restart never resurrects a lapsed lockout. Ephemeral game state is not stored.
   async function hydrate() {
     if (!store) return
-    const snap: StoreSnapshot = (await store.load()) ?? {}
-    for (const c of snap.canaries ?? []) canaries.set(c.key, c.origin)
-    const now = Date.now()
-    for (const b of snap.blocks ?? []) if (b.until > now) blocks.set(b.key, b)
-    if (snap.events?.length) events.push(...snap.events.slice(0, MAX_EVENTS))
-    hydrated = true
-    for (const fn of pending.splice(0)) runWrite(fn)
+    try {
+      const snap: StoreSnapshot = (await store.load()) ?? {}
+      for (const c of snap.canaries ?? []) canaries.set(c.key, c.origin)
+      const now = Date.now()
+      for (const b of snap.blocks ?? []) if (b.until > now) blocks.set(b.key, b)
+      if (snap.events?.length) events.push(...snap.events.slice(0, MAX_EVENTS))
+      if (events.length > MAX_EVENTS) events.length = MAX_EVENTS
+    } catch (err) {
+      // A failing store must never break start-up: log and carry on with whatever is in memory.
+      console.error('honeycade store load failed; starting with no persisted state', err)
+    } finally {
+      // Always release held writes, so a load failure does not leak the queue or wedge persistence.
+      hydrated = true
+      for (const fn of pending.splice(0)) runWrite(fn)
+    }
   }
   const ready = hydrate()
 

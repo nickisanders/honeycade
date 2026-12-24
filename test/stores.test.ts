@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { createTrap } from '../src/trap.ts'
-import { fileStore, memoryStore } from '../src/stores.ts'
+import { fileStore, memoryStore, type TrapStore } from '../src/stores.ts'
 
 function tmpFile(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), 'honeycade-'))
@@ -93,6 +93,17 @@ test('fileStore.load tolerates a missing file', async t => {
   const store = fileStore(path)
   const snap = await store.load()
   assert.deepEqual(snap, { blocks: [], canaries: [], events: [] })
+})
+
+test('a store whose load() rejects still starts and keeps persisting', async () => {
+  const backing = memoryStore()
+  // A store that fails to load but can still accept writes (e.g. a backend down only at boot).
+  const flaky: TrapStore = { ...backing, load: () => Promise.reject(new Error('backend down')) }
+  const trap = createTrap({ moveDelayMs: 0, store: flaky })
+  await trap.ready // must resolve, not reject, despite the failed load
+  trap.touchedDecoy(who, 'note 1')
+  await Promise.resolve()
+  assert.equal(backing.snapshot().blocks!.length, 1, 'held writes still flush after a failed load')
 })
 
 test('release drops the block from the store too', async t => {

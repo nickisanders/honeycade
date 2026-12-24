@@ -45,12 +45,19 @@ export function clientIp(get: HeaderGet, remoteAddr: string | undefined, trustPr
 
 /** Build a {@link Who} the same way for every adapter, so blocking behaves identically on each. */
 export function extractWho(get: HeaderGet, remoteAddr: string | undefined, cfg: WhoConfig = {}): Who {
-  return {
-    ip: clientIp(get, remoteAddr, cfg.trustProxy ?? false),
-    userAgent: get('user-agent') ?? '',
-    sessionId: cfg.sessionId?.(get),
-    userId: cfg.userId?.(get),
-  }
+  const ip = clientIp(get, remoteAddr, cfg.trustProxy ?? false)
+  if (ip === 'unknown') warnUnknownIp()
+  return { ip, userAgent: get('user-agent') ?? '', sessionId: cfg.sessionId?.(get), userId: cfg.userId?.(get) }
+}
+
+// On a runtime where the socket address is unavailable (common on edge/serverless), an unresolved
+// IP collapses every signed-out visitor into one identity, so a block on one would hit them all.
+// Warn once so the operator sets trustProxy or an `ip` resolver instead of failing silently.
+let warnedUnknownIp = false
+function warnUnknownIp() {
+  if (warnedUnknownIp) return
+  warnedUnknownIp = true
+  console.warn('honeycade: client IP resolved to "unknown"; set trustProxy to your proxy depth or pass an ip resolver, or signed-out visitors will share one identity and be blocked together')
 }
 
 interface Captured { handled: boolean; status: number; headers: Record<string, string>; body: string }

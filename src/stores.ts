@@ -88,7 +88,18 @@ export function fileStore(path: string, opts: { maxEvents?: number } = {}): Trap
   })
   const flush = () => {
     chain = chain
-      .then(() => fs.writeFile(path, JSON.stringify(snapshot())))
+      .then(async () => {
+        // Write to a sibling temp file then rename over the target: rename is atomic on POSIX,
+        // so a crash mid-write can never leave a truncated, unparseable state file behind.
+        const tmp = `${path}.${process.pid}.tmp`
+        try {
+          await fs.writeFile(tmp, JSON.stringify(snapshot()))
+          await fs.rename(tmp, path)
+        } catch (err) {
+          await fs.rm(tmp, { force: true }).catch(() => {})
+          throw err
+        }
+      })
       .catch((err: unknown) => console.error('honeycade fileStore write failed', err))
     return chain
   }
