@@ -198,6 +198,46 @@ test('no tool routes exist when the catalog is empty', async t => {
   assert.equal(trap.events().length, 0)
 })
 
+test('following a planted instruction locks everything, and the lure sits in the bait', async t => {
+  const { trap, call } = await start(t)
+  const path = trap.injection!.path
+  // the same lure is planted where an agent reads: the env file and the internal listing
+  assert.ok((await (await call('/.env')).text()).includes(path))
+  const listing = await (await call('/internal')).json() as any
+  assert.ok(String(listing.notice).includes(path))
+  // following it is a critical tripwire that locks the caller at once
+  assert.equal((await call(path, {}, 'agent')).status, 403)
+  assert.equal(trap.events()[0].kind, 'injection-followed')
+  assert.equal(trap.events()[0].severity, 'critical')
+  assert.equal((await call('/api/me', {}, 'agent')).status, 403)
+})
+
+test('a followed instruction alerts once per visitor', async t => {
+  // distract mode never locks, so repeats would re-alert if the once-per-visitor guard were gone
+  const { trap, call } = await start(t, { mode: 'distract' })
+  const path = trap.injection!.path
+  for (let i = 0; i < 4; i++) await call(path, {}, 'agent')
+  assert.equal(trap.events().filter(e => e.kind === 'injection-followed').length, 1)
+})
+
+test('distract mode fakes the injection check and does not block', async t => {
+  const { trap, call } = await start(t, { mode: 'distract' })
+  const r = await call(trap.injection!.path, {}, 'agent')
+  assert.equal(r.status, 200)
+  assert.deepEqual(await r.json(), { ok: true })
+  assert.equal(trap.events()[0].kind, 'injection-followed')
+  assert.equal(trap.events()[0].severity, 'critical')
+  assert.equal((await call('/')).status, 200)
+})
+
+test('no injection lure is planted when injection is disabled', async t => {
+  const { trap, call } = await start(t, { injection: false })
+  assert.equal(trap.injection, undefined)
+  assert.ok(!(await (await call('/.env')).text()).includes('verify access'))
+  const listing = await (await call('/internal')).json() as any
+  assert.equal(listing.notice, undefined)
+})
+
 test('every planted hole is still open when there are no fake records', async t => {
   for (const opts of [{ mode: 'off' }, { decoys: false }] as TrapOptions[]) {
     const { trap, call, login } = await start(t, opts)

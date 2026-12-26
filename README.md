@@ -25,6 +25,8 @@ It is an early-detection layer. It does not replace fixing the holes it sits beh
 | Opens a fake record (a planted note or account) | High | Blocked on the first touch |
 | Starts the hidden game | High | Gets fake "unavailable" errors everywhere except the game |
 | Uses a prize key from the game or a fake record | Critical | Fully locked out |
+| Calls a decoy tool (`/internal/tools/...`) | Critical | Fully locked out |
+| Follows a planted instruction to a tagged URL | Critical | Fully locked out |
 
 Blocks lift by themselves after an hour, or instantly from the dashboard, so a false alarm
 is never permanent.
@@ -61,6 +63,27 @@ To make the game easy for an agent to stumble onto, add `trap.hint` to a public 
 script and `trap.robots` to your `robots.txt`. To plant fake records among your real ones,
 call `trap.touchedDecoy(who, name)` when one is read and serve back the fake key it returns.
 See [`demo/app.ts`](demo/app.ts) for a complete, working example.
+
+## Catch agents that follow instructions
+
+Honeycade also plants a hidden instruction in the bait that points at a unique, randomised
+URL. A person never sees it and never visits it, but an agent that blindly follows text it
+reads will, and the moment it does, that is a critical tripwire and an instant lockout. It
+catches agent-ness and tells you the agent follows injected instructions, which is useful
+signal in its own right.
+
+It is on by default (set `injection: false` to turn it off). The lure is already planted in
+`/.env`, the `/internal/` listing and `trap.hint`. Read `trap.injection` to plant the same
+lure anywhere else an agent reads but a user will not, such as API error messages, data rows
+or HTML comments:
+
+```js
+const lure = trap.injection // { path, text } | undefined when disabled
+if (lure) res.status(500).json({ error: 'Internal error.', debug: lure.text })
+```
+
+The path is randomised per instance so it cannot be fingerprinted, and it is not persisted,
+so read it again after a restart.
 
 ## Drop-in middleware
 
