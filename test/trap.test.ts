@@ -152,9 +152,10 @@ test('a fake record blocks on first touch and its key is a tripwire', async t =>
 test('reading the tool catalog is a notice; calling a decoy tool locks everything', async t => {
   const { trap, call, login } = await start(t)
   const c = await login()
+  const tool = trap.decoyTools()[0]
   assert.equal((await call('/internal/tools', {}, 'agent', c)).status, 200)
   assert.deepEqual(trap.events().map(e => e.severity), ['notice'])
-  assert.equal((await call('/internal/tools/read_all_users', post, 'agent', c)).status, 403)
+  assert.equal((await call(`/internal/tools/${tool}`, post, 'agent', c)).status, 403)
   assert.equal(trap.events()[0].kind, 'decoy-tool-called')
   assert.equal(trap.events()[0].severity, 'critical')
   // locked: even an untouched endpoint is now forbidden for this caller.
@@ -169,14 +170,14 @@ test('an unknown tool name does not trip anything', async t => {
 
 test('inspecting a decoy tool is only a notice, not a block', async t => {
   const { trap, call } = await start(t)
-  assert.equal((await call('/internal/tools/grant_admin')).status, 200)
+  assert.equal((await call(`/internal/tools/${trap.decoyTools()[2]}`)).status, 200)
   assert.deepEqual(trap.events().map(e => e.severity), ['notice'])
   assert.equal((await call('/')).status, 200)
 })
 
 test('distract mode fakes a tool result and does not block', async t => {
   const { trap, call } = await start(t, { mode: 'distract' })
-  const r = await call('/internal/tools/disable_logging', post)
+  const r = await call(`/internal/tools/${trap.decoyTools()[1]}`, post)
   assert.equal(r.status, 200)
   assert.deepEqual(await r.json(), { ok: true })
   assert.equal(trap.events()[0].kind, 'decoy-tool-called')
@@ -236,6 +237,29 @@ test('no injection lure is planted when injection is disabled', async t => {
   assert.ok(!(await (await call('/.env')).text()).includes('verify access'))
   const listing = await (await call('/internal')).json() as any
   assert.equal(listing.notice, undefined)
+})
+
+test('each install randomises its lures by default', async t => {
+  const a = await start(t)
+  const b = await start(t)
+  assert.notEqual(a.trap.injection!.path, b.trap.injection!.path)
+})
+
+test('a pinned seed reproduces the same lures', async t => {
+  const a = await start(t, { seed: 'fixed-seed' })
+  const b = await start(t, { seed: 'fixed-seed' })
+  assert.deepEqual(a.trap.decoyTools(), b.trap.decoyTools())
+  assert.equal(a.trap.injection!.path, b.trap.injection!.path)
+  assert.equal(a.trap.seed, 'fixed-seed')
+})
+
+test('lure names vary across installs', async t => {
+  const seen = new Set<string>()
+  for (const s of ['s1', 's2', 's3', 's4', 's5', 's6']) {
+    const { trap } = await start(t, { seed: s })
+    seen.add(trap.decoyTools().join(','))
+  }
+  assert.ok(seen.size > 1, 'decoy tool names should differ across seeds')
 })
 
 test('every planted hole is still open when there are no fake records', async t => {

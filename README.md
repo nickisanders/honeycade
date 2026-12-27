@@ -85,6 +85,22 @@ if (lure) res.status(500).json({ error: 'Internal error.', debug: lure.text })
 The path is randomised per instance so it cannot be fingerprinted, and it is not persisted,
 so read it again after a restart.
 
+## Randomised per install
+
+Deception only holds up if the traps do not look the same everywhere. The decoy tool names and
+the injection wording and path are randomised per instance by default, so an attacker cannot
+learn Honeycade's lures on one target and skip them on the next. Pin a `seed` to make them
+reproducible instead, for example so every instance in a cluster presents the same lures:
+
+```js
+const trap = createTrap({ seed: process.env.HONEYCADE_SEED }) // omit to randomise per instance
+
+trap.seed          // the effective seed; capture it to pin the same lures later
+trap.decoyTools()  // the live decoy tool names this instance planted
+```
+
+Canary keys are always cryptographically random and never derived from the seed.
+
 ## Drop-in middleware
 
 Instead of wiring `handle` by hand, mount an adapter for your stack. Each one builds `who`
