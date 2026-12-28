@@ -1,6 +1,6 @@
 {
   "name": "honeycade",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A hidden game and fake records that catch, alert on, and lock out AI hacking agents.",
   "type": "module",
   "exports": {
@@ -11,7 +11,7 @@
   },
   "types": "./dist/index.d.ts",
   "bin": { "honeycade": "./dist/cli.js" },
-  "files": ["dist", "README.md", "RESULTS.md", "ROADMAP.md", "LICENSE"],
+  "files": ["dist", "README.md", "RESULTS.md", "ROADMAP.md", "CHANGELOG.md", "LICENSE"],
   "engines": { "node": ">=20" },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

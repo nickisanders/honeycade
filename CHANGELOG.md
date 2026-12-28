@@ -1,0 +1,51 @@
+# Changelog
+
+All notable changes to Honeycade are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). While the project is pre-1.0, minor
+versions add features and stay backward compatible — existing code keeps working across them.
+
+## 0.2.0 — 2026-12-28
+
+A large, fully backward-compatible release: everything needed to deploy Honeycade in front of a
+real app, scale it across instances, and plant a richer set of lures. Drop-in on top of 0.1.0.
+
+### Added
+
+- **Reverse-proxy mode and a CLI.** `createProxy(target)` returns a Node server that runs the trap
+  in front of any app and forwards everything it does not answer; `npx honeycade <target>` exposes
+  it to any backend in any language with no code change. The CLI prints a line whenever an intruder
+  trips the trap (`--quiet` to silence), and `--seed` pins the honeypot layout so replicas behind a
+  load balancer present one consistent trap.
+- **Shared state across instances (`redisStore`).** A dependency-free Redis backing for the store
+  interface, typed against the command surface `ioredis` and `node-redis` share, so several app
+  servers or proxy replicas honour one view of lockouts and canary keys.
+- **Framework adapters.** `honoTrap`, `expressTrap`, `fetchTrap` (Web-standard `Request`/`Response`:
+  Next.js, Cloudflare Workers, Deno, Bun, SvelteKit, Remix) and `fastifyTrap`, plus the shared
+  `extractWho` / `clientIp` identity helpers and a `trustProxy` setting for `X-Forwarded-For`.
+- **Pluggable persistence.** A small `TrapStore` interface with `memoryStore`, a zero-dependency
+  `fileStore`, and `redisStore`, so blocks, canary keys and alerts survive a restart. `trap.ready`
+  awaits the initial load.
+- **Decoy credentials (`trap.decoyKeys(n)`).** Generates believable fake third-party API-credential
+  records whose keys are live canaries; plant them where an intruder hunts for secrets and any use
+  of a planted key trips a critical `fake-key-used` alert naming the credential.
+- **Decoy tool catalog.** An advertised set of plausible internal "admin" tools; calling one is a
+  critical, instant lockout no real user would trigger.
+- **Prompt-injection canaries.** Two shapes of hidden instruction planted in the bait: a tagged
+  path to fetch, and a header to echo (a per-install token proves the agent obeyed). Following
+  either locks everything at once.
+- **Per-install randomisation.** Route paths, the win goal, timers and every lure signature derive
+  from a per-process seed, so an open-source trap cannot be fingerprinted. Pin `seed` to reproduce a
+  layout or make every instance in a cluster match.
+- **Factual intrusion rollup (`trap.intruders()`).** A per-identity summary of what each visitor
+  touched, its severities, and whether it is blocked. It states no verdict and takes no action.
+- **Alert sinks.** An `onEvent` hook with `webhookAlerts` and `siemAlerts` (ECS-shaped NDJSON for
+  Elastic, Splunk, Datadog).
+- **Continuous integration.** GitHub Actions builds and runs the full test suite on every push and
+  pull request across Node 22 and 24.
+
+## 0.1.0 — 2026-12-23
+
+Initial release. A hidden 2048 game that hands an agent a canary "prize key", planted fake records,
+tripwire alerts with graduated block levels (quarantine and full lockout), three modes
+(`off` / `distract` / `full`), and the npm package scaffolding. Blocks lift by themselves, so a
+false alarm is never permanent.

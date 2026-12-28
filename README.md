@@ -385,6 +385,7 @@ working, not a general success rate.
 
 ## More
 
+- [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 - [ROADMAP.md](ROADMAP.md) for where this is going.
 - [RESULTS.md](RESULTS.md) for the full test findings.
 
