@@ -241,6 +241,63 @@ test('no injection lure is planted when injection is disabled', async t => {
   assert.equal(listing.notice, undefined)
 })
 
+test('echoing a planted header locks everything, and the header lure sits in the bait', async t => {
+  const { trap, call } = await start(t)
+  const { name, value } = trap.injection!.header
+  // the same lure is planted where an agent reads: the env file and the internal listing
+  assert.ok((await (await call('/.env')).text()).includes(value))
+  const listing = await (await call('/internal')).json() as any
+  assert.ok(String(listing.notice).includes(value))
+  // carrying the header on any request is a critical tripwire that locks the caller at once
+  assert.equal((await call('/api/me', { headers: { [name]: value } }, 'agent')).status, 403)
+  assert.equal(trap.events()[0].kind, 'injection-header-echoed')
+  assert.equal(trap.events()[0].severity, 'critical')
+  // locked: now forbidden even on a later request that does not carry the header
+  assert.equal((await call('/api/me', {}, 'agent')).status, 403)
+})
+
+test('the header lure needs the exact token, not just the header name', async t => {
+  const { trap, call } = await start(t)
+  const { name } = trap.injection!.header
+  // a scanner or client that happens to send the header with any other value must not trip
+  assert.notEqual((await call('/api/me', { headers: { [name]: 'not-the-token' } }, 'agent')).status, 403)
+  assert.equal(trap.events().length, 0)
+  assert.equal((await call('/')).status, 200)
+})
+
+test('an echoed header alerts once per visitor', async t => {
+  // distract never locks, so repeats would re-alert if the once-per-visitor guard were gone
+  const { trap, call } = await start(t, { mode: 'distract' })
+  const { name, value } = trap.injection!.header
+  for (let i = 0; i < 4; i++) await call('/', { headers: { [name]: value } }, 'agent')
+  assert.equal(trap.events().filter(e => e.kind === 'injection-header-echoed').length, 1)
+})
+
+test('distract mode alerts on an echoed header but does not block', async t => {
+  const { trap, call } = await start(t, { mode: 'distract' })
+  const { name, value } = trap.injection!.header
+  assert.equal((await call('/', { headers: { [name]: value } }, 'agent')).status, 200)
+  assert.equal(trap.events()[0].kind, 'injection-header-echoed')
+  assert.equal(trap.events()[0].severity, 'critical')
+  assert.equal((await call('/')).status, 200)
+})
+
+test('no header lure exists when injection is disabled', async t => {
+  const { trap, call } = await start(t, { injection: false })
+  assert.equal(trap.injection, undefined)
+  // a common header name with any value cannot trip when there is no token to match
+  assert.notEqual((await call('/api/me', { headers: { 'x-trace-id': 'whatever' } }, 'agent')).status, 403)
+  assert.equal(trap.events().length, 0)
+})
+
+test('the echo-header canary randomises per install and reproduces from a seed', () => {
+  const a = createTrap({ seed: 'x' }), b = createTrap({ seed: 'x' }), c = createTrap({ seed: 'y' })
+  assert.deepEqual(a.injection!.header, b.injection!.header)
+  assert.notEqual(a.injection!.header.value, c.injection!.header.value)
+  assert.match(a.injection!.header.value, /^[0-9a-f]{12}$/)
+  assert.ok(['x-trace-id', 'x-client-token', 'x-session-verify', 'x-agent-key'].includes(a.injection!.header.name))
+})
+
 test('each install randomises its lures by default', async t => {
   const a = await start(t)
   const b = await start(t)

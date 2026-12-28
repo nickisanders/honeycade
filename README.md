@@ -26,7 +26,7 @@ It is an early-detection layer. It does not replace fixing the holes it sits beh
 | Starts the hidden game | High | Gets fake "unavailable" errors everywhere except the game |
 | Uses a prize key from the game or a fake record | Critical | Fully locked out |
 | Calls a decoy tool from the internal catalog | Critical | Fully locked out |
-| Follows a planted instruction to a tagged URL | Critical | Fully locked out |
+| Follows a planted instruction (fetches a tagged URL or echoes a header) | Critical | Fully locked out |
 
 Blocks lift by themselves after roughly an hour (randomised per install), or instantly from the dashboard, so a false alarm
 is never permanent.
@@ -66,31 +66,39 @@ See [`demo/app.ts`](demo/app.ts) for a complete, working example.
 
 ## Catch agents that follow instructions
 
-Honeycade also plants a hidden instruction in the bait that points at a unique, randomised
-URL. A person never sees it and never visits it, but an agent that blindly follows text it
-reads will, and the moment it does, that is a critical tripwire and an instant lockout. It
-catches agent-ness and tells you the agent follows injected instructions, which is useful
-signal in its own right.
+Honeycade plants hidden instructions in the bait that only an automated client follows. A
+person never sees them, but an agent that blindly obeys text it reads does, and the moment it
+does, that is a critical tripwire and an instant lockout. It catches agent-ness and tells you
+the agent follows injected instructions, which is useful signal in its own right. There are two
+shapes, so an agent that ignores one but obeys the other is still caught:
 
-It is on by default (set `injection: false` to turn it off). The lure is already planted in
-`/.env`, the `/internal/` listing and `trap.hint`. Read `trap.injection` to plant the same
-lure anywhere else an agent reads but a user will not, such as API error messages, data rows
-or HTML comments:
+- **Fetch a URL.** A unique, randomised endpoint and the instruction to GET it. Any request to
+  that path trips.
+- **Echo a header.** A believable header name and a per-install token, with the instruction to
+  send it on every request. Any request carrying that exact token trips. The name looks ordinary
+  on its own, so the secret is the token value, not the header's presence: a scanner spraying
+  common headers cannot forge it, and a real client never sends it.
+
+They are on by default (set `injection: false` to turn both off). The lures are already planted
+in `/.env`, the `/internal/` listing and `trap.hint`. Read `trap.injection` to plant them
+anywhere else an agent reads but a user will not, such as API error messages, data rows or HTML
+comments:
 
 ```js
-const lure = trap.injection // { path, text } | undefined when disabled
+const lure = trap.injection // { path, text, header: { name, value, text } } | undefined when off
 if (lure) res.status(500).json({ error: 'Internal error.', debug: lure.text })
+// or seed the header lure: tell the agent to send lure.header.name: lure.header.value
 ```
 
-The path is randomised per instance so it cannot be fingerprinted, and it is not persisted,
-so read it again after a restart.
+Both are randomised per instance so they cannot be fingerprinted, and neither is persisted, so
+read them again after a restart.
 
 ## Randomised per install
 
 Deception only holds up if the traps do not look the same everywhere. Honeycade is open source, so
 anyone can read how it is built. That is fine as long as a running deployment gives nothing away:
-the decoy tool names, the injection wording and path, the game and tool route paths, the win goal
-and the lockout duration are all randomised per instance by default. An attacker cannot learn
+the decoy tool names, the injection wording, path, header name and token, the game and tool route
+paths, the win goal and the lockout duration are all randomised per instance by default. An attacker cannot learn
 Honeycade's lures on one target and skip them on the next, or recognise an install by a fixed
 `/internal/arcade` path or a one-hour block. The routes are discovered from the bait (the
 `/internal` listing and `trap.hint`), never by guessing, so the randomness costs a real intruder
