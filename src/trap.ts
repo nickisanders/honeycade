@@ -465,15 +465,22 @@ export function createTrap(opts: TrapOptions = {}) {
     return out
   }
 
+  // Merge the shared security state (canary keys and active blocks) from a snapshot into memory.
+  // Additive only: it never removes a block, so re-reading can only ever add protection, never lift
+  // a lockout. Expired blocks are skipped so a lapsed lockout is never resurrected.
+  function absorbState(snap: StoreSnapshot) {
+    for (const c of snap.canaries ?? []) canaries.set(c.key, c.origin)
+    const now = Date.now()
+    for (const b of snap.blocks ?? []) if (b.until > now) blocks.set(b.key, b)
+  }
+
   // Load persisted blocks, canaries and alerts into memory before serving. Expired blocks are
   // dropped so a restart never resurrects a lapsed lockout. Ephemeral game state is not stored.
   async function hydrate() {
     if (!store) return
     try {
       const snap: StoreSnapshot = (await store.load()) ?? {}
-      for (const c of snap.canaries ?? []) canaries.set(c.key, c.origin)
-      const now = Date.now()
-      for (const b of snap.blocks ?? []) if (b.until > now) blocks.set(b.key, b)
+      absorbState(snap)
       if (snap.events?.length) events.push(...snap.events.slice(0, MAX_EVENTS))
       if (events.length > MAX_EVENTS) events.length = MAX_EVENTS
     } catch (err) {
@@ -486,6 +493,18 @@ export function createTrap(opts: TrapOptions = {}) {
     }
   }
   const ready = hydrate()
+
+  // Re-read blocks and canary keys from the store so a long-running instance picks up lockouts and
+  // keys created by OTHER instances since it started. Blocks are shared at start-up and persisted,
+  // but the request path reads memory, not the store, so a block raised on one replica does not reach
+  // an already-running replica until it reloads. Call this on an interval (e.g. every 10–30s) for
+  // near-live convergence without a per-request store read. It only adds protection: a block lifted
+  // elsewhere is not removed here (it simply expires), so a reload can never silently unblock anyone.
+  async function reload(): Promise<void> {
+    if (!store) return
+    try { absorbState((await store.load()) ?? {}) }
+    catch (err) { console.error('honeycade store reload failed; keeping current state', err) }
+  }
 
   // A read-only rollup of the retained events, grouped per identity. Purely factual: it labels no one
   // an "agent" and blocks no one (that stays the operator's call, and the trap's own tripwires). It is
@@ -563,6 +582,12 @@ export function createTrap(opts: TrapOptions = {}) {
     blocks: () => [...blocks.values()].filter(b => b.until > Date.now()),
     games: () => [...games.values()],
     release: (key: string) => { persist(() => store!.dropBlock(key)); return blocks.delete(key) },
+    /** Re-read blocks and canary keys from the store so this instance picks up lockouts and keys
+        created by other instances since it started (the request path reads memory, not the store, so
+        a runtime block on one replica does not reach an already-running replica on its own). Call on
+        an interval for near-live convergence across a cluster. Additive only: it never lifts a block.
+        A no-op without a store. */
+    reload,
     /** Resolves once a configured store has loaded persisted state. Resolves immediately with
         no store. Await it before serving so blocks and canaries from a previous run are active. */
     ready,

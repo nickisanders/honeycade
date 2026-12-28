@@ -207,6 +207,27 @@ test('a generated decoy key persists to the store so it survives a restart', asy
   assert.equal(second.events()[0].kind, 'fake-key-used')
 })
 
+test('reload converges a running instance on another instance’s runtime lockout', async () => {
+  const store = memoryStore()
+  const a = createTrap({ moveDelayMs: 0, store })
+  const b = createTrap({ moveDelayMs: 0, store })
+  await Promise.all([a.ready, b.ready])
+
+  // A blocks a visitor at runtime, after B is already running.
+  a.touchedDecoy(who, 'secret')
+  const key = a.blocks()[0].key
+  assert.ok(key, 'A raised a block')
+
+  // B's request path reads memory, not the store, so it has not seen A's runtime block.
+  assert.equal(b.blocks().some(x => x.key === key), false, 'not propagated live')
+
+  // reload re-reads the shared state and converges, without pulling in A's alert events.
+  const eventsBefore = b.events().length
+  await b.reload()
+  assert.ok(b.blocks().some(x => x.key === key), 'reload picked up the shared lockout')
+  assert.equal(b.events().length, eventsBefore, 'reload syncs blocks and canaries, not events')
+})
+
 test('release drops the block from the store too', async t => {
   const store = memoryStore()
   const trap = createTrap({ moveDelayMs: 0, store })

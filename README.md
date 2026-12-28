@@ -250,7 +250,7 @@ honeycade http://localhost:3000 --seed "$HONEYCADE_SEED"
 ```
 
 Pair the shared seed with `redisStore` (see below) and the replicas share both their layout and
-their lockouts.
+their canary keys, and converge on each other's lockouts via `trap.reload()`.
 
 Programmatically, `createProxy` returns a standard Node server with the trap attached:
 
@@ -283,8 +283,10 @@ await trap.ready   // load persisted state before serving
 
 `fileStore` is zero-dependency and survives a restart on a single instance. For several
 instances sharing state — several app servers behind a load balancer, or several copies of
-the `honeycade` proxy — use `redisStore` so a lockout or canary key created on one instance is
-honoured by all of them. Pass a connected `ioredis` or `node-redis` client; no adapter needed.
+the `honeycade` proxy — use `redisStore`. Every instance loads the shared blocks and canary
+keys at start-up and persists its own, so canary keys are honoured everywhere and a restart or a
+new replica inherits the current lockouts. Pass a connected `ioredis` or `node-redis` client; no
+adapter needed.
 
 ```js
 import { Redis } from 'ioredis'
@@ -292,6 +294,15 @@ import { createTrap, redisStore } from 'honeycade'
 
 const trap = createTrap({ store: redisStore(new Redis(process.env.REDIS_URL)) })
 await trap.ready
+```
+
+The request path reads memory, not the store, so a lockout raised at runtime on one replica does
+not reach an already-running replica on its own. For near-live convergence, poll `trap.reload()`,
+which re-reads blocks and canary keys from the store (it only ever adds protection, never lifts a
+block). Sticky routing — pinning a client to one replica — avoids the gap entirely.
+
+```js
+if (process.env.REDIS_URL) setInterval(() => trap.reload(), 15_000).unref()
 ```
 
 Blocks and canaries are the shared source of truth; each block carries a TTL so Redis sweeps

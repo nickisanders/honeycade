@@ -146,9 +146,13 @@ export interface RedisStoreOptions {
 
 /**
  * A Redis-backed {@link TrapStore}, so several instances behind a load balancer (or several copies
- * of the `honeycade` proxy) share one view of the security-critical state. A lockout or canary key
- * created on one instance is then honoured by all of them, which a single-instance {@link fileStore}
- * cannot do. Pass a connected `ioredis` or `node-redis` client:
+ * of the `honeycade` proxy) share one view of the security-critical state, which a single-instance
+ * {@link fileStore} cannot do. Every instance loads the shared blocks and canary keys at start-up
+ * and persists its own, so canary keys (minted at start-up) are honoured everywhere, and a restart
+ * or a newly-scaled replica inherits the current lockouts. A block raised at RUNTIME on one replica
+ * is persisted here but does not reach an already-running replica on its own (the request path reads
+ * memory, not the store); call `trap.reload()` on an interval for near-live convergence, or route a
+ * client to one replica. Pass a connected `ioredis` or `node-redis` client:
  *
  * ```ts
  * import { Redis } from 'ioredis'

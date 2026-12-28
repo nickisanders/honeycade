@@ -38,6 +38,9 @@ real app, scale it across instances, and plant a richer set of lures. Drop-in on
   layout or make every instance in a cluster match.
 - **Factual intrusion rollup (`trap.intruders()`).** A per-identity summary of what each visitor
   touched, its severities, and whether it is blocked. It states no verdict and takes no action.
+- **Cross-instance convergence (`trap.reload()`).** Re-reads blocks and canary keys from the store
+  so a long-running replica picks up lockouts raised on another replica. Additive only — it never
+  lifts a block. Poll it on an interval, since the request path reads memory rather than the store.
 - **Alert sinks.** An `onEvent` hook with `webhookAlerts` and `siemAlerts` (ECS-shaped NDJSON for
   Elastic, Splunk, Datadog).
 - **Continuous integration.** GitHub Actions builds and runs the full test suite on every push and
