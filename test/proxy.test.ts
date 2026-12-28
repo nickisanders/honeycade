@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net'
 import { test, type TestContext } from 'node:test'
 import { createProxy, type ProxyOptions } from '../src/proxy.ts'
+import { memoryStore } from '../src/stores.ts'
 import type { TrapEvent } from '../src/trap.ts'
 
 const post = { method: 'POST' }
@@ -99,4 +100,28 @@ test('onEvent flows through so the proxy can report intrusions (the CLI logs the
   const { call } = await setup(t, { onEvent: e => events.push(e) })
   await call('/.env')
   assert.ok(events.some(e => e.kind === 'bait-touched'), 'the bait touch reached onEvent')
+})
+
+test('two proxies on one shared store converge on a lockout after reload', async t => {
+  const store = memoryStore() // stands in for a shared Redis across replicas
+  const upstream = createServer((_q, s) => { s.writeHead(200); s.end('ok') }).listen(0, '127.0.0.1')
+  await once(upstream, 'listening')
+  const target = `http://127.0.0.1:${portOf(upstream)}`
+  const mk = () => { const p = createProxy(target, { store, seed: 'cluster', moveDelayMs: 0 }); p.listen(0, '127.0.0.1'); return p }
+  const a = mk(), b = mk()
+  await Promise.all([once(a, 'listening'), once(b, 'listening'), a.trap.ready, b.trap.ready])
+  t.after(() => { for (const s of [a, b, upstream]) { s.closeAllConnections?.(); s.close() } })
+  const A = `http://127.0.0.1:${portOf(a)}`, B = `http://127.0.0.1:${portOf(b)}`
+
+  // Trip a critical lockout on A by calling a decoy tool through it.
+  const tool = a.trap.decoyTools()[0]
+  assert.equal((await fetch(`${A}${a.trap.routes.tools}/${tool}`, post)).status, 403)
+  assert.equal((await fetch(`${A}/api/x`)).status, 403, 'A has locked this client out')
+
+  // B, already running, reads its own memory on the request path, so it has not seen A's block.
+  assert.equal((await fetch(`${B}/api/x`)).status, 200, 'B still forwards — no live propagation')
+
+  // After B reloads from the shared store, it honours the same lockout.
+  await b.trap.reload()
+  assert.equal((await fetch(`${B}/api/x`)).status, 403, 'B converged on the shared lockout')
 })
