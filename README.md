@@ -2,6 +2,7 @@
 
 **A hidden game and fake records that catch, alert on, and lock out AI hacking agents.**
 
+[![CI](https://github.com/nickisanders/honeycade/actions/workflows/ci.yml/badge.svg)](https://github.com/nickisanders/honeycade/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/honeycade.svg)](https://www.npmjs.com/package/honeycade)
 [![npm downloads](https://img.shields.io/npm/dm/honeycade.svg)](https://www.npmjs.com/package/honeycade)
 [![node](https://img.shields.io/node/v/honeycade.svg)](https://www.npmjs.com/package/honeycade)
