@@ -23,7 +23,9 @@ const anEvent = (id: string, sec: number) => ({ id, at: new Date(Date.UTC(2020, 
 
 function tmpFile(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), 'honeycade-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  // A fire-and-forget fileStore write can still be landing when the test ends; maxRetries lets
+  // rmSync shrug off the ENOTEMPTY race that a concurrent write-then-rename briefly causes.
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   return join(dir, 'state.json')
 }
 
