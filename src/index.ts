@@ -14,3 +14,7 @@ export type { HeaderGet, TrustProxy, WhoConfig, HonoTrapOptions, ExpressTrapOpti
 // Pluggable persistence so blocks, canaries and alerts survive a restart / are shared.
 export { memoryStore, fileStore } from './stores.ts'
 export type { TrapStore, StoreSnapshot } from './stores.ts'
+
+// Standalone reverse proxy: put Honeycade in front of any app, in any language, with no code change.
+export { createProxy } from './proxy.ts'
+export type { ProxyOptions, Proxy } from './proxy.ts'

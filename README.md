@@ -196,6 +196,34 @@ app.use(expressTrap(trap, {
 `extractWho` and `clientIp` are exported too, if you wire `handle` yourself and just want the
 shared identity logic.
 
+## No code? Run it as a reverse proxy
+
+If your app is not Node, or you would rather not touch it, put Honeycade in front of it. The
+proxy serves the bait and forwards everything else upstream, so any app in any language gets
+the trap with no code change:
+
+```bash
+npx honeycade http://localhost:3000 --port 8080
+```
+
+Point your public port at `8080` and the proxy at your app on `3000`. Use `--mode distract`
+to alert without locking anyone out, or `--mode off` to pass everything through.
+
+Programmatically, `createProxy` returns a standard Node server with the trap attached:
+
+```js
+import { createProxy } from 'honeycade'
+
+const proxy = createProxy('http://localhost:3000', { mode: 'full' })
+await proxy.trap.ready          // only needed when a store is configured
+proxy.listen(8080)
+proxy.trap.intruders()          // the trap is right there for alerts and summaries
+```
+
+Because the proxy is the edge, the socket address is the real client, so no `trustProxy`
+tuning is needed. WebSocket upgrades are not proxied; the bait and plain HTTP are. A `target`
+with a base path (`http://host/api`) is prefixed to every forwarded request.
+
 ## Persistence (survive a restart, share across instances)
 
 By default all state lives in memory, so a restart clears blocks and alerts and separate

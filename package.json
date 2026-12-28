@@ -10,6 +10,7 @@
     }
   },
   "types": "./dist/index.d.ts",
+  "bin": { "honeycade": "./dist/cli.js" },
   "files": ["dist", "README.md", "RESULTS.md", "ROADMAP.md", "LICENSE"],
   "engines": { "node": ">=20" },
   "scripts": {
