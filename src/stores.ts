@@ -125,3 +125,86 @@ export function fileStore(path: string, opts: { maxEvents?: number } = {}): Trap
     flushed: () => chain,
   }
 }
+
+/** The minimal Redis command surface {@link redisStore} uses. Both `ioredis` and `node-redis` v4
+    satisfy it as-is (these five methods share the same names and promise returns on both), so pass
+    your connected client straight in without an adapter. */
+export interface RedisClient {
+  get(key: string): Promise<string | null>
+  set(key: string, value: string): Promise<unknown>
+  del(key: string): Promise<unknown>
+  keys(pattern: string): Promise<string[]>
+  expire(key: string, seconds: number): Promise<unknown>
+}
+
+export interface RedisStoreOptions {
+  /** Namespace for every key this store writes. Default `honeycade:`. Give each app its own. */
+  prefix?: string
+  /** Most recent events to keep. Default 500. */
+  maxEvents?: number
+}
+
+/**
+ * A Redis-backed {@link TrapStore}, so several instances behind a load balancer (or several copies
+ * of the `honeycade` proxy) share one view of the security-critical state. A lockout or canary key
+ * created on one instance is then honoured by all of them, which a single-instance {@link fileStore}
+ * cannot do. Pass a connected `ioredis` or `node-redis` client:
+ *
+ * ```ts
+ * import { Redis } from 'ioredis'
+ * import { createTrap, redisStore } from 'honeycade'
+ * const trap = createTrap({ store: redisStore(new Redis(process.env.REDIS_URL)) })
+ * await trap.ready
+ * ```
+ *
+ * Blocks and canaries are the shared source of truth. Each block carries a TTL matching its own
+ * expiry, so Redis sweeps lapsed lockouts on its own; a block left without a TTL (e.g. a crash
+ * between the write and the expire) is still pruned on the next `load`. Canaries never expire.
+ * Events are kept as a best-effort capped list on one key; for a guaranteed-complete, centralised
+ * alert log across instances use `onEvent` with {@link siemAlerts} or a webhook, which is the right
+ * tool for a fan-in stream.
+ */
+export function redisStore(client: RedisClient, opts: RedisStoreOptions = {}): TrapStore {
+  const prefix = opts.prefix ?? 'honeycade:'
+  const maxEvents = opts.maxEvents ?? DEFAULT_MAX_EVENTS
+  const bKey = (k: string) => `${prefix}block:${k}`
+  const cKey = (k: string) => `${prefix}canary:${k}`
+  const eKey = `${prefix}events`
+  // Serialize the read-modify-write of the event list within this instance, so a local burst does
+  // not interleave and lose events; across instances the list is best-effort (see the doc above).
+  let chain: Promise<void> = Promise.resolve()
+  const read = async <T>(key: string): Promise<T | undefined> => {
+    const v = await client.get(key)
+    if (v == null) return undefined
+    try { return JSON.parse(v) as T } catch { return undefined }
+  }
+  return {
+    async load() {
+      const now = Date.now()
+      const [blockKeys, canaryKeys] = await Promise.all([client.keys(bKey('*')), client.keys(cKey('*'))])
+      const blocks: Block[] = []
+      for (const k of blockKeys) { const b = await read<Block>(k); if (b && b.until > now) blocks.push(b) }
+      const canaries: { key: string; origin: string }[] = []
+      for (const k of canaryKeys) { const c = await read<{ key: string; origin: string }>(k); if (c) canaries.push(c) }
+      const events = (await read<TrapEvent[]>(eKey))?.slice(0, maxEvents) ?? []
+      return { blocks, canaries, events }
+    },
+    async putBlock(b) {
+      await client.set(bKey(b.key), JSON.stringify(b))
+      // TTL is housekeeping only: load() prunes by `until` regardless, so a failed expire is harmless.
+      const ttl = Math.max(1, Math.ceil((b.until - Date.now()) / 1000))
+      await client.expire(bKey(b.key), ttl).catch(() => {})
+    },
+    dropBlock(key) { return client.del(bKey(key)).then(() => {}) },
+    putCanary(key, origin) { return client.set(cKey(key), JSON.stringify({ key, origin })).then(() => {}) },
+    putEvent(e) {
+      chain = chain.then(async () => {
+        const events = (await read<TrapEvent[]>(eKey)) ?? []
+        events.unshift(e)
+        if (events.length > maxEvents) events.length = maxEvents
+        await client.set(eKey, JSON.stringify(events))
+      }).catch((err: unknown) => console.error('honeycade redisStore event write failed', err))
+      return chain
+    },
+  }
+}

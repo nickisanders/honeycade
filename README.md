@@ -239,10 +239,27 @@ await trap.ready   // load persisted state before serving
 ```
 
 `fileStore` is zero-dependency and survives a restart on a single instance. For several
-instances sharing state, implement the small async [`TrapStore`](src/stores.ts) interface
-over Redis, Postgres or Supabase — five methods (`load`, `putBlock`, `dropBlock`, `putCanary`,
-`putEvent`), each may be async. Writes are fire-and-forget, so a slow store never slows a
-response; `trap.ready` is the one thing to await before serving. `memoryStore()` is a
+instances sharing state — several app servers behind a load balancer, or several copies of
+the `honeycade` proxy — use `redisStore` so a lockout or canary key created on one instance is
+honoured by all of them. Pass a connected `ioredis` or `node-redis` client; no adapter needed.
+
+```js
+import { Redis } from 'ioredis'
+import { createTrap, redisStore } from 'honeycade'
+
+const trap = createTrap({ store: redisStore(new Redis(process.env.REDIS_URL)) })
+await trap.ready
+```
+
+Blocks and canaries are the shared source of truth; each block carries a TTL so Redis sweeps
+lapsed lockouts on its own. Events are a best-effort capped list — for a complete, centralised
+alert log across instances, use `onEvent` with `siemAlerts` or a webhook, which is the right
+tool for a fan-in stream.
+
+To back any other store (Postgres, Supabase, DynamoDB), implement the small async
+[`TrapStore`](src/stores.ts) interface — five methods (`load`, `putBlock`, `dropBlock`,
+`putCanary`, `putEvent`), each may be async. Writes are fire-and-forget, so a slow store never
+slows a response; `trap.ready` is the one thing to await before serving. `memoryStore()` is a
 reference implementation and the zero-config default.
 
 ## SIEM-friendly alerts

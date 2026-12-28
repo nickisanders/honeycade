@@ -4,7 +4,22 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { createTrap } from '../src/trap.ts'
-import { fileStore, memoryStore, type TrapStore } from '../src/stores.ts'
+import { fileStore, memoryStore, redisStore, type RedisClient, type TrapStore } from '../src/stores.ts'
+
+// An in-memory fake of the minimal Redis surface redisStore uses. `expires` records TTLs set.
+function fakeRedis() {
+  const data = new Map<string, string>()
+  const expires: Record<string, number> = {}
+  const client: RedisClient = {
+    async get(k) { return data.has(k) ? data.get(k)! : null },
+    async set(k, v) { data.set(k, String(v)); return 'OK' },
+    async del(k) { return data.delete(k) ? 1 : 0 },
+    async keys(pattern) { const pre = pattern.replace(/\*$/, ''); return [...data.keys()].filter(k => k.startsWith(pre)) },
+    async expire(k, sec) { expires[k] = sec; return data.has(k) ? 1 : 0 },
+  }
+  return { client, data, expires }
+}
+const anEvent = (id: string, sec: number) => ({ id, at: new Date(Date.UTC(2020, 0, 1, 0, 0, sec)).toISOString(), severity: 'notice' as const, kind: 'k', who: { ip: '1', userAgent: 'a' }, detail: 'd', action: 'logged' })
 
 function tmpFile(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), 'honeycade-'))
@@ -104,6 +119,74 @@ test('a store whose load() rejects still starts and keeps persisting', async () 
   trap.touchedDecoy(who, 'note 1')
   await Promise.resolve()
   assert.equal(backing.snapshot().blocks!.length, 1, 'held writes still flush after a failed load')
+})
+
+test('redisStore write-through persists blocks, canaries and events', async () => {
+  const { client } = fakeRedis()
+  const trap = createTrap({ moveDelayMs: 0, store: redisStore(client) })
+  await trap.ready
+  const key = trap.touchedDecoy(who, 'note 1') // blocks + mints a canary + emits
+  await new Promise(r => setTimeout(r, 20)) // let the fire-and-forget async writes settle
+  const snap = await redisStore(client).load()
+  assert.equal(snap.blocks!.length, 1, 'block persisted')
+  assert.ok(snap.canaries!.some(c => c.key === key), 'canary persisted')
+  assert.ok(snap.events!.some(e => e.kind === 'decoy-opened'), 'event persisted')
+})
+
+test('a second trap over the same Redis hydrates the lockout and the canary tripwire', async () => {
+  const { client } = fakeRedis()
+  const first = createTrap({ moveDelayMs: 0, store: redisStore(client) })
+  await first.ready
+  const key = first.touchedDecoy(who, 'account admin')
+  await new Promise(r => setTimeout(r, 20))
+
+  const second = createTrap({ moveDelayMs: 0, store: redisStore(client) })
+  await second.ready
+  assert.equal(second.blocks().length, 1, 'lockout shared across instances')
+  // The key minted on the first instance must still trip on the second.
+  const res: any = { writeHead() { return res }, end() { return res } }
+  await second.handle({ method: 'GET', url: '/', headers: { authorization: 'Bearer ' + key } } as any, res, { ip: '9.9.9.9', userAgent: 'other' })
+  assert.equal(second.events()[0].kind, 'fake-key-used')
+})
+
+test('redisStore prunes an expired block on load', async () => {
+  const { client } = fakeRedis()
+  const store = redisStore(client)
+  await store.putBlock({ key: 'user:x', level: 'locked', since: 0, until: Date.now() - 1000, reason: 'old' })
+  assert.equal((await store.load()).blocks!.length, 0, 'lapsed lockout not resurrected')
+})
+
+test('redisStore gives each block a positive TTL so Redis sweeps lapsed lockouts', async () => {
+  const { client, expires } = fakeRedis()
+  await redisStore(client).putBlock({ key: 'user:y', level: 'locked', since: 0, until: Date.now() + 60_000, reason: 'x' })
+  assert.ok(expires['honeycade:block:user:y'] >= 1, 'a TTL was set on the block key')
+})
+
+test('redisStore namespaces keys by prefix', async () => {
+  const { client } = fakeRedis()
+  const a = redisStore(client, { prefix: 'a:' })
+  const b = redisStore(client, { prefix: 'b:' })
+  await a.putCanary('k1', 'origin-a')
+  assert.equal((await b.load()).canaries!.length, 0, 'prefix b does not see prefix a')
+  assert.equal((await a.load()).canaries!.length, 1)
+})
+
+test('redisStore dropBlock removes the key', async () => {
+  const { client, data } = fakeRedis()
+  const store = redisStore(client)
+  await store.putBlock({ key: 'user:z', level: 'locked', since: 0, until: Date.now() + 60_000, reason: 'x' })
+  assert.ok([...data.keys()].some(k => k.endsWith('block:user:z')))
+  await store.dropBlock('user:z')
+  assert.ok(![...data.keys()].some(k => k.endsWith('block:user:z')), 'block key deleted')
+})
+
+test('redisStore keeps the event list capped and newest-first', async () => {
+  const { client } = fakeRedis()
+  const store = redisStore(client, { maxEvents: 2 })
+  for (let i = 0; i < 4; i++) await store.putEvent(anEvent(String(i), i))
+  const events = (await store.load()).events!
+  assert.equal(events.length, 2, 'capped at maxEvents')
+  assert.equal(events[0].id, '3', 'newest first')
 })
 
 test('release drops the block from the store too', async t => {
