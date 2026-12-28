@@ -206,8 +206,24 @@ the trap with no code change:
 npx honeycade http://localhost:3000 --port 8080
 ```
 
-Point your public port at `8080` and the proxy at your app on `3000`. Use `--mode distract`
-to alert without locking anyone out, or `--mode off` to pass everything through.
+Point your public port at `8080` and the proxy at your app on `3000`. It prints a line
+whenever an intruder trips the trap (pass `--quiet` to silence it):
+
+```
+honeycade [14:02:11] CRITICAL injection-header-echoed  203.0.113.9  Sent planted header x-trace-id, proving it followed an injected instruction  (locked)
+```
+
+Use `--mode distract` to alert without locking anyone out, or `--mode off` to pass everything
+through. Running more than one replica behind a load balancer? Give them all the same `--seed`
+so they present one consistent honeypot (otherwise each process randomises its own layout and
+an attacker round-robins across mismatched bait paths):
+
+```bash
+honeycade http://localhost:3000 --seed "$HONEYCADE_SEED"
+```
+
+Pair the shared seed with `redisStore` (see below) and the replicas share both their layout and
+their lockouts.
 
 Programmatically, `createProxy` returns a standard Node server with the trap attached:
 

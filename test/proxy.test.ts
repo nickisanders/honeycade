@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net'
 import { test, type TestContext } from 'node:test'
 import { createProxy, type ProxyOptions } from '../src/proxy.ts'
+import type { TrapEvent } from '../src/trap.ts'
 
 const post = { method: 'POST' }
 const portOf = (s: { address(): null | string | AddressInfo }) => (s.address() as AddressInfo).port
@@ -81,4 +82,21 @@ test('a base path in the target is prefixed to every forwarded request', async t
   const { call, seen } = await setup(t, {}, '/svc')
   await call('/users?p=1')
   assert.equal(seen[0].url, '/svc/users?p=1')
+})
+
+test('the seed option flows through so replicas share one honeypot layout', () => {
+  // The CLI's --seed depends on this: every replica with the same seed must present the same bait.
+  const a = createProxy('http://127.0.0.1:1', { seed: 'shared' })
+  const b = createProxy('http://127.0.0.1:1', { seed: 'shared' })
+  const c = createProxy('http://127.0.0.1:1', { seed: 'different' })
+  assert.deepEqual(a.trap.routes, b.trap.routes, 'same seed, same routes')
+  assert.equal(a.trap.goal, b.trap.goal, 'same seed, same goal')
+  assert.notDeepEqual(a.trap.routes, c.trap.routes, 'a different seed gives a different layout')
+})
+
+test('onEvent flows through so the proxy can report intrusions (the CLI logs these)', async t => {
+  const events: TrapEvent[] = []
+  const { call } = await setup(t, { onEvent: e => events.push(e) })
+  await call('/.env')
+  assert.ok(events.some(e => e.kind === 'bait-touched'), 'the bait touch reached onEvent')
 })
