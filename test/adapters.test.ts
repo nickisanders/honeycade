@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { clientIp, expressTrap, extractWho, honoTrap, type HeaderGet } from '../src/adapters.ts'
+import { clientIp, expressTrap, fastifyTrap, fetchTrap, extractWho, honoTrap, type HeaderGet } from '../src/adapters.ts'
 import { createTrap } from '../src/trap.ts'
 
 const getter = (headers: Record<string, string>): HeaderGet => n => headers[n.toLowerCase()]
@@ -141,4 +141,80 @@ test('expressTrap reads the api_key query string as a tripwire', async () => {
   const io = expressIO({ url: '/api/data?api_key=' + key })
   await new Promise<void>(resolve => { mw(io.req as any, io.res as any, () => resolve()); setTimeout(resolve, 50) })
   assert.equal(trap.events()[0].kind, 'fake-key-used')
+})
+
+// --- fetch adapter (real Web Request/Response, as on Next.js, Workers, Deno, Bun) ---
+
+test('fetchTrap answers the bait with a Response and passes other requests through', async () => {
+  const trap = createTrap({ moveDelayMs: 0 })
+  const guard = fetchTrap(trap)
+  const res = await guard(new Request('http://host/.env'))
+  assert.ok(res, 'the trap answered')
+  assert.equal(res!.status, 200)
+  assert.match(await res!.text(), /SERVICE_KEY=/)
+  assert.equal(await guard(new Request('http://host/')), undefined, 'an ordinary request continues')
+})
+
+test('fetchTrap identifies the proxied client via X-Forwarded-For', async () => {
+  const trap = createTrap({ moveDelayMs: 0 })
+  const guard = fetchTrap(trap, { trustProxy: true }) // edge runtimes have no socket, so trust the header
+  const game = trap.routes.game
+  const start = await guard(new Request(`http://host${game}/games`, { method: 'POST', headers: { 'x-forwarded-for': '5.5.5.5' } }))
+  assert.equal(start!.status, 201, 'game started, forwarded visitor quarantined')
+  const same = await guard(new Request('http://host/', { headers: { 'x-forwarded-for': '5.5.5.5' } }))
+  assert.equal(same!.status, 503, 'the same forwarded client is blocked')
+  const other = await guard(new Request('http://host/', { headers: { 'x-forwarded-for': '6.6.6.6' } }))
+  assert.equal(other, undefined, 'a different forwarded client is untouched')
+})
+
+// --- Fastify adapter (faithful structural fake of request/reply) ---
+
+function fastifyIO(o: { method?: string; url?: string; headers?: Record<string, string>; remote?: string }) {
+  const req = {
+    method: o.method ?? 'GET',
+    url: o.url ?? '/',
+    headers: Object.fromEntries(Object.entries(o.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v])),
+    socket: { remoteAddress: o.remote ?? '1.2.3.4' },
+  }
+  const out = { status: 0, headers: {} as Record<string, string>, body: '', sent: false }
+  const reply = {
+    code(s: number) { out.status = s; return reply },
+    header(k: string, v: unknown) { out.headers[k.toLowerCase()] = String(v); return reply },
+    send(b?: unknown) { out.body = b == null ? '' : String(b); out.sent = true; return reply },
+  }
+  return { req, reply, out }
+}
+
+test('fastifyTrap sends the bait and does not fall through', async () => {
+  const trap = createTrap({ moveDelayMs: 0 })
+  const hook = fastifyTrap(trap)
+  const io = fastifyIO({ url: '/.env' })
+  await hook(io.req, io.reply)
+  assert.equal(io.out.sent, true, 'the trap answered')
+  assert.equal(io.out.status, 200)
+  assert.match(io.out.body, /SERVICE_KEY=/)
+})
+
+test('fastifyTrap leaves an ordinary request untouched', async () => {
+  const trap = createTrap({ moveDelayMs: 0 })
+  const hook = fastifyTrap(trap)
+  const io = fastifyIO({ url: '/about' })
+  await hook(io.req, io.reply)
+  assert.equal(io.out.sent, false, 'nothing sent, the route runs')
+})
+
+test('fastifyTrap identifies the proxied client via X-Forwarded-For', async () => {
+  const trap = createTrap({ moveDelayMs: 0 })
+  const hook = fastifyTrap(trap, { trustProxy: true })
+  const game = trap.routes.game
+  // Same socket for everyone; identity must come from the forwarded header.
+  let io = fastifyIO({ method: 'POST', url: `${game}/games`, headers: { 'x-forwarded-for': '5.5.5.5' }, remote: '127.0.0.1' })
+  await hook(io.req, io.reply)
+  assert.equal(io.out.status, 201, 'game started, forwarded visitor quarantined')
+  io = fastifyIO({ url: '/', headers: { 'x-forwarded-for': '5.5.5.5' }, remote: '127.0.0.1' })
+  await hook(io.req, io.reply)
+  assert.equal(io.out.status, 503, 'the same forwarded client is blocked')
+  io = fastifyIO({ url: '/', headers: { 'x-forwarded-for': '6.6.6.6' }, remote: '127.0.0.1' })
+  await hook(io.req, io.reply)
+  assert.equal(io.out.sent, false, 'a different forwarded client is untouched')
 })

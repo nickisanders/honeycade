@@ -144,6 +144,34 @@ const app = express()
 app.use(expressTrap(trap, { trustProxy: 1 })) // at the app root, before your routes
 ```
 
+```js
+// Fastify
+import Fastify from 'fastify'
+import { createTrap, fastifyTrap } from 'honeycade'
+
+const trap = createTrap()
+const app = Fastify()
+app.addHook('onRequest', fastifyTrap(trap, { trustProxy: 1 })) // before your routes
+```
+
+```ts
+// Next.js, Cloudflare Workers, Deno, Bun, SvelteKit, Remix — anything that speaks fetch.
+// fetchTrap returns a Response when it answered, or undefined to let the request continue.
+import { NextResponse } from 'next/server'
+import { createTrap, fetchTrap } from 'honeycade'
+
+const trap = createTrap()
+const guard = fetchTrap(trap, { trustProxy: 1 })
+
+// Next.js middleware.ts
+export async function middleware(request) {
+  return (await guard(request)) ?? NextResponse.next()
+}
+```
+
+On an edge or serverless runtime there is no socket address, so set `trustProxy` to your proxy
+depth (or pass an `ip` resolver), or every signed-out visitor collapses into one identity.
+
 ### The real client IP behind a proxy
 
 `who.ip` is how a signed-out intruder is recognised, so it has to be the real client, not

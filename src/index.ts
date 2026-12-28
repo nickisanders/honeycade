@@ -8,8 +8,8 @@ export { siemAlerts } from './siem.ts'
 export type { SiemOptions } from './siem.ts'
 
 // Drop-in middleware for common stacks, with shared, proxy-aware client identity.
-export { honoTrap, expressTrap, extractWho, clientIp } from './adapters.ts'
-export type { HeaderGet, TrustProxy, WhoConfig, HonoTrapOptions, ExpressTrapOptions } from './adapters.ts'
+export { honoTrap, expressTrap, fetchTrap, fastifyTrap, extractWho, clientIp } from './adapters.ts'
+export type { HeaderGet, TrustProxy, WhoConfig, HonoTrapOptions, ExpressTrapOptions, FetchTrapOptions, FastifyTrapOptions } from './adapters.ts'
 
 // Pluggable persistence so blocks, canaries and alerts survive a restart / are shared.
 export { memoryStore, fileStore } from './stores.ts'

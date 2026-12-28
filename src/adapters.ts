@@ -114,6 +114,88 @@ export function honoTrap(trap: Trap, options: HonoTrapOptions = {}) {
   }
 }
 
+export interface FetchTrapOptions extends WhoConfig {
+  /** Resolve the connecting client IP from the request on runtimes that expose it off the Web
+      `Request` (e.g. Cloudflare's `request.cf`, a Next.js `request.ip`, Deno's connection info).
+      Ignored when a trusted forwarded header supplies the IP. Without it on an edge runtime that
+      has no socket address, set `trustProxy` to your proxy depth, or every signed-out visitor
+      collapses into one identity. */
+  ip?: (request: any) => string | undefined
+}
+
+/**
+ * Web-standard (fetch) handler for any runtime whose requests are `Request` and responses are
+ * `Response`: Next.js (middleware or route handlers), Cloudflare Workers, Deno, Bun.serve,
+ * SvelteKit, Remix, and other WinterCG runtimes. Call it first and return its result when it
+ * answered, otherwise continue:
+ *
+ * ```ts
+ * // Next.js middleware.ts
+ * import { NextResponse } from 'next/server'
+ * import { createTrap, fetchTrap } from 'honeycade'
+ * const trap = createTrap()
+ * const guard = fetchTrap(trap, { trustProxy: 1 })
+ * export async function middleware(request: Request) {
+ *   return (await guard(request)) ?? NextResponse.next()
+ * }
+ * ```
+ *
+ * ```ts
+ * // Cloudflare Workers / Bun / Deno
+ * const guard = fetchTrap(trap, { trustProxy: 1 })
+ * export default { async fetch(request: Request) {
+ *   return (await guard(request)) ?? new Response('Hello')
+ * } }
+ * ```
+ *
+ * Returns a `Response` when the trap answered, or `undefined` to let the request continue.
+ */
+export function fetchTrap(trap: Trap, options: FetchTrapOptions = {}) {
+  return async (request: { method?: string; url: string; headers: { get(name: string): string | null } }): Promise<Response | undefined> => {
+    const get: HeaderGet = name => request.headers.get(name) ?? undefined
+    let url = request.url
+    try { const u = new URL(request.url); url = u.pathname + u.search } catch { /* already a path */ }
+    const remote = options.ip?.(request)
+    const who = extractWho(get, remote, options)
+    const r = await runTrap(trap, request.method ?? 'GET', url, get, who)
+    if (!r.handled) return undefined
+    return new Response(r.body, { status: r.status, headers: r.headers })
+  }
+}
+
+export interface FastifyTrapOptions extends WhoConfig {}
+
+/**
+ * Fastify hook. Register it as an `onRequest` hook so it runs before your routes:
+ *
+ * ```ts
+ * import Fastify from 'fastify'
+ * import { createTrap, fastifyTrap } from 'honeycade'
+ * const trap = createTrap()
+ * const app = Fastify()
+ * app.addHook('onRequest', fastifyTrap(trap, { trustProxy: 1 }))
+ * ```
+ *
+ * When the trap answers a request the hook sends the reply and the route never runs.
+ */
+export function fastifyTrap(trap: Trap, options: FastifyTrapOptions = {}) {
+  return async (request: any, reply: any) => {
+    const headers: Record<string, string | string[] | undefined> = request.headers ?? {}
+    const get: HeaderGet = name => {
+      const v = headers[name.toLowerCase()]
+      return Array.isArray(v) ? v.join(', ') : v
+    }
+    const remote = request.socket?.remoteAddress ?? request.raw?.socket?.remoteAddress
+    const who = extractWho(get, remote, options)
+    const url: string = request.raw?.url ?? request.url ?? '/'
+    const r = await runTrap(trap, request.method ?? 'GET', url, get, who)
+    if (!r.handled) return
+    reply.code(r.status)
+    for (const k of Object.keys(r.headers)) reply.header(k, r.headers[k])
+    return reply.send(r.body)
+  }
+}
+
 export interface ExpressTrapOptions extends WhoConfig {}
 
 /**
