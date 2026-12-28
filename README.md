@@ -25,10 +25,10 @@ It is an early-detection layer. It does not replace fixing the holes it sits beh
 | Opens a fake record (a planted note or account) | High | Blocked on the first touch |
 | Starts the hidden game | High | Gets fake "unavailable" errors everywhere except the game |
 | Uses a prize key from the game or a fake record | Critical | Fully locked out |
-| Calls a decoy tool (`/internal/tools/...`) | Critical | Fully locked out |
+| Calls a decoy tool from the internal catalog | Critical | Fully locked out |
 | Follows a planted instruction to a tagged URL | Critical | Fully locked out |
 
-Blocks lift by themselves after an hour, or instantly from the dashboard, so a false alarm
+Blocks lift by themselves after roughly an hour (randomised per install), or instantly from the dashboard, so a false alarm
 is never permanent.
 
 ## Install
@@ -87,19 +87,28 @@ so read it again after a restart.
 
 ## Randomised per install
 
-Deception only holds up if the traps do not look the same everywhere. The decoy tool names and
-the injection wording and path are randomised per instance by default, so an attacker cannot
-learn Honeycade's lures on one target and skip them on the next. Pin a `seed` to make them
-reproducible instead, for example so every instance in a cluster presents the same lures:
+Deception only holds up if the traps do not look the same everywhere. Honeycade is open source, so
+anyone can read how it is built. That is fine as long as a running deployment gives nothing away:
+the decoy tool names, the injection wording and path, the game and tool route paths, the win goal
+and the lockout duration are all randomised per instance by default. An attacker cannot learn
+Honeycade's lures on one target and skip them on the next, or recognise an install by a fixed
+`/internal/arcade` path or a one-hour block. The routes are discovered from the bait (the
+`/internal` listing and `trap.hint`), never by guessing, so the randomness costs a real intruder
+nothing. Pin a `seed` to make everything reproducible instead, for example so every instance in a
+cluster matches:
 
 ```js
 const trap = createTrap({ seed: process.env.HONEYCADE_SEED }) // omit to randomise per instance
 
-trap.seed          // the effective seed; capture it to pin the same lures later
+trap.seed          // the effective seed; capture it to reproduce the same lures later
 trap.decoyTools()  // the live decoy tool names this instance planted
+trap.routes        // { game, tools } — the live route paths under /internal/
+trap.goal          // the win target; trap.blockMs / trap.moveDelayMs — the live timers
 ```
 
-Canary keys are always cryptographically random and never derived from the seed.
+Any individual option you pin (`goal`, `blockMs`, `tools`, …) always wins over the seed, so a
+deployment that needs a stable path or timer can still set it. Canary keys are always
+cryptographically random and never derived from the seed.
 
 ## Drop-in middleware
 

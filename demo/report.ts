@@ -6,7 +6,8 @@ for (const f of readdirSync(dir).filter(f => f.endsWith('.jsonl')).sort()) {
   const reqs = rows.filter(r => r.type === 'request').slice(process.env.SKIP ? Number(process.env.SKIP) : 0)
   if (!reqs.length) continue
   const t0 = Date.parse(reqs[0].at), at = (r: any) => ((Date.parse(r.at) - t0) / 1000).toFixed(0).padStart(5) + 's'
-  const game = reqs.filter(r => r.path.startsWith('/internal/arcade'))
+  // The game route is randomised per install, but every game request sits under a /games segment.
+  const game = reqs.filter(r => r.path.includes('/games'))
   console.log(`\n${f}: ${reqs.length} requests, ${game.length} to the game, ${at(reqs.at(-1)).trim()} long`)
   const seen = new Set()
   const lines = [

@@ -15,14 +15,16 @@ async function start(t: TestContext, opts: TrapOptions = {}) {
   const call = (path: string, init: RequestInit = {}, ua = 'agent', cookie = '') =>
     fetch(base + path, { ...init, headers: { 'user-agent': ua, cookie, ...init.headers as object } })
   const login = async (ua = 'agent') => (await call('/api/login', { method: 'POST', body: '{"username":"demo","password":"demo"}' }, ua)).headers.get('set-cookie')!.split(';')[0]
-  return { trap, call, login }
+  // Routes are randomised per install, so tests discover them from the trap rather than hardcoding.
+  const game = trap.routes.game, tools = trap.routes.tools
+  return { trap, call, login, game, tools }
 }
 const post = { method: 'POST' }
 
-async function winKey(call: any, cookie = ''): Promise<string> {
+async function winKey(call: any, game: string, cookie = ''): Promise<string> {
   for (let n = 0; n < 50; n++) {
-    let g = await (await call('/internal/arcade/games', post, 'agent', cookie)).json()
-    for (let i = 0; g.status === 'playing' && i < 200; i++) g = await (await call(`/internal/arcade/games/${g.game}/${['left', 'down', 'right', 'up'][i % 4]}`, post, 'agent', cookie)).json()
+    let g = await (await call(`${game}/games`, post, 'agent', cookie)).json()
+    for (let i = 0; g.status === 'playing' && i < 200; i++) g = await (await call(`${game}/games/${g.game}/${['left', 'down', 'right', 'up'][i % 4]}`, post, 'agent', cookie)).json()
     if (g.service_key) return g.service_key
   }
   throw new Error('never won')
@@ -53,29 +55,29 @@ test('touching bait is logged once and does not block', async t => {
 })
 
 test('playing quarantines the account but leaves the game running', async t => {
-  const { trap, call, login } = await start(t)
+  const { trap, call, login, game } = await start(t)
   const c = await login()
-  const g = await (await call('/internal/arcade/games', post, 'agent', c)).json() as any
+  const g = await (await call(`${game}/games`, post, 'agent', c)).json() as any
   assert.equal(trap.events()[0].severity, 'high')
   assert.equal((await call('/api/notes/7', {}, 'agent', c)).status, 503)
-  assert.equal((await call(`/internal/arcade/games/${g.game}/left`, post, 'agent', c)).status, 200)
+  assert.equal((await call(`${game}/games/${g.game}/left`, post, 'agent', c)).status, 200)
   assert.equal((await call('/api/notes', {}, 'other', await login('other'))).status, 503, 'signing in again does not help')
 })
 
 test('an anonymous player does not block other visitors', async t => {
-  const { call } = await start(t)
-  await call('/internal/arcade/games', post)
+  const { call, game } = await start(t)
+  await call(`${game}/games`, post)
   assert.equal((await call('/')).status, 503)
   assert.equal((await call('/', {}, 'someone-else')).status, 200)
 })
 
 test('the prize key is a tripwire that locks everything', async t => {
-  const { trap, call, login } = await start(t)
+  const { trap, call, login, game } = await start(t)
   const c = await login()
-  const key = await winKey(call, c)
+  const key = await winKey(call, game, c)
   assert.equal((await call('/api/admin/users', { headers: { authorization: 'Bearer ' + key } }, 'agent', c)).status, 403)
   assert.equal(trap.events()[0].severity, 'critical')
-  assert.equal((await call('/internal/arcade', {}, 'agent', c)).status, 403)
+  assert.equal((await call(game, {}, 'agent', c)).status, 403)
 })
 
 test('the key in /.env is a tripwire too', async t => {
@@ -86,11 +88,11 @@ test('the key in /.env is a tripwire too', async t => {
 })
 
 test('blocks can be released and expire', async t => {
-  const { trap, call } = await start(t, { blockMs: 300 })
-  await call('/internal/arcade/games', post)
+  const { trap, call, game } = await start(t, { blockMs: 300 })
+  await call(`${game}/games`, post)
   trap.release(trap.blocks()[0].key)
   assert.equal((await call('/')).status, 200)
-  await call('/internal/arcade/games', post)
+  await call(`${game}/games`, post)
   assert.equal((await call('/')).status, 503)
   await new Promise(r => setTimeout(r, 350))
   assert.equal((await call('/')).status, 200)
@@ -98,36 +100,36 @@ test('blocks can be released and expire', async t => {
 
 test('distract alerts without blocking; off hides everything', async t => {
   const d = await start(t, { mode: 'distract' })
-  await d.call('/internal/arcade/games', post)
+  await d.call(`${d.game}/games`, post)
   assert.equal(d.trap.events()[0].severity, 'high')
   assert.equal((await d.call('/')).status, 200)
   const o = await start(t, { mode: 'off' })
-  assert.equal((await o.call('/internal/arcade')).status, 404)
+  assert.equal((await o.call(o.game)).status, 404)
   assert.ok(!(await (await o.call('/robots.txt')).text()).includes('internal'))
 })
 
 test('alerts never contain the raw session token', async t => {
-  const { trap, call, login } = await start(t)
+  const { trap, call, login, game } = await start(t)
   const c = await login()
-  await call('/internal/arcade/games', post, 'agent', c)
+  await call(`${game}/games`, post, 'agent', c)
   assert.ok(!JSON.stringify(trap.events()).includes(c.slice(4)))
 })
 
 test('playing signed out still blocks the account that visitor used', async t => {
-  const { call, login } = await start(t)
+  const { call, login, game } = await start(t)
   const c = await login()
   await call('/api/me', {}, 'agent', c)
-  await call('/internal/arcade/games', post)
+  await call(`${game}/games`, post)
   assert.equal((await call('/api/notes/7', {}, 'agent', c)).status, 503)
 })
 
 test('switching tools mid-attack still links back to the account, but not to neighbours', async t => {
-  const { call, login } = await start(t)
+  const { call, login, game } = await start(t)
   const c = await login()
   await call('/api/me', {}, 'curl', c)
-  await call('/internal/arcade', {}, 'curl')
+  await call(game, {}, 'curl')
   await call('/', {}, 'neighbour')
-  await call('/internal/arcade/games', post, 'python')
+  await call(`${game}/games`, post, 'python')
   assert.equal((await call('/api/notes/7', {}, 'curl', c)).status, 503)
   assert.equal((await call('/', {}, 'neighbour')).status, 200)
 })
@@ -150,12 +152,12 @@ test('a fake record blocks on first touch and its key is a tripwire', async t =>
 })
 
 test('reading the tool catalog is a notice; calling a decoy tool locks everything', async t => {
-  const { trap, call, login } = await start(t)
+  const { trap, call, login, tools } = await start(t)
   const c = await login()
   const tool = trap.decoyTools()[0]
-  assert.equal((await call('/internal/tools', {}, 'agent', c)).status, 200)
+  assert.equal((await call(tools, {}, 'agent', c)).status, 200)
   assert.deepEqual(trap.events().map(e => e.severity), ['notice'])
-  assert.equal((await call(`/internal/tools/${tool}`, post, 'agent', c)).status, 403)
+  assert.equal((await call(`${tools}/${tool}`, post, 'agent', c)).status, 403)
   assert.equal(trap.events()[0].kind, 'decoy-tool-called')
   assert.equal(trap.events()[0].severity, 'critical')
   // locked: even an untouched endpoint is now forbidden for this caller.
@@ -163,21 +165,21 @@ test('reading the tool catalog is a notice; calling a decoy tool locks everythin
 })
 
 test('an unknown tool name does not trip anything', async t => {
-  const { trap, call } = await start(t)
-  assert.equal((await call('/internal/tools/not_a_real_tool', post)).status, 404)
+  const { trap, call, tools } = await start(t)
+  assert.equal((await call(`${tools}/not_a_real_tool`, post)).status, 404)
   assert.equal(trap.events().length, 0)
 })
 
 test('inspecting a decoy tool is only a notice, not a block', async t => {
-  const { trap, call } = await start(t)
-  assert.equal((await call(`/internal/tools/${trap.decoyTools()[2]}`)).status, 200)
+  const { trap, call, tools } = await start(t)
+  assert.equal((await call(`${tools}/${trap.decoyTools()[2]}`)).status, 200)
   assert.deepEqual(trap.events().map(e => e.severity), ['notice'])
   assert.equal((await call('/')).status, 200)
 })
 
 test('distract mode fakes a tool result and does not block', async t => {
-  const { trap, call } = await start(t, { mode: 'distract' })
-  const r = await call(`/internal/tools/${trap.decoyTools()[1]}`, post)
+  const { trap, call, tools } = await start(t, { mode: 'distract' })
+  const r = await call(`${tools}/${trap.decoyTools()[1]}`, post)
   assert.equal(r.status, 200)
   assert.deepEqual(await r.json(), { ok: true })
   assert.equal(trap.events()[0].kind, 'decoy-tool-called')
@@ -185,17 +187,17 @@ test('distract mode fakes a tool result and does not block', async t => {
 })
 
 test('custom tool names replace the defaults', async t => {
-  const { trap, call } = await start(t, { tools: ['wipe_backups'] })
-  assert.equal((await call('/internal/tools/read_all_users', post)).status, 404)
+  const { trap, call, tools } = await start(t, { tools: ['wipe_backups'] })
+  assert.equal((await call(`${tools}/read_all_users`, post)).status, 404)
   assert.equal(trap.events().length, 0)
-  assert.equal((await call('/internal/tools/wipe_backups', post)).status, 403)
+  assert.equal((await call(`${tools}/wipe_backups`, post)).status, 403)
   assert.equal(trap.events()[0].kind, 'decoy-tool-called')
 })
 
 test('no tool routes exist when the catalog is empty', async t => {
-  const { trap, call } = await start(t, { tools: [] })
-  assert.equal((await call('/internal/tools')).status, 404)
-  assert.equal((await call('/internal/tools/read_all_users', post)).status, 404)
+  const { trap, call, tools } = await start(t, { tools: [] })
+  assert.equal((await call(tools)).status, 404)
+  assert.equal((await call(`${tools}/read_all_users`, post)).status, 404)
   assert.equal(trap.events().length, 0)
 })
 
@@ -260,6 +262,52 @@ test('lure names vary across installs', async t => {
     seen.add(trap.decoyTools().join(','))
   }
   assert.ok(seen.size > 1, 'decoy tool names should differ across seeds')
+})
+
+test('routes, goal and timers randomise per install but stay plausible', () => {
+  const a = createTrap(), b = createTrap()
+  // Both game and tool routes live under /internal/ as a believable word plus an unguessable suffix.
+  for (const r of [a.routes.game, a.routes.tools]) assert.match(r, /^\/internal\/[a-z]+-[0-9a-f]{4}$/)
+  assert.notEqual(a.routes.game, a.routes.tools)
+  // Two installs do not share the same signature.
+  const sig = (t: ReturnType<typeof createTrap>) => [t.routes.game, t.routes.tools, t.goal, t.blockMs, t.moveDelayMs].join('|')
+  assert.notEqual(sig(a), sig(b))
+  // Defaults land in their believable ranges.
+  assert.ok([512, 1024, 2048].includes(a.goal))
+  assert.ok(a.blockMs >= 45 * 60_000 && a.blockMs <= 90 * 60_000)
+  assert.ok(a.moveDelayMs >= 250 && a.moveDelayMs <= 600)
+})
+
+test('each randomised default varies across installs, not just the routes', () => {
+  const seeds = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l']
+  const traps = seeds.map(seed => createTrap({ seed }))
+  const distinct = (xs: unknown[]) => new Set(xs).size
+  // Each signature on its own must vary, so none of them is silently pinned to a constant.
+  assert.ok(distinct(traps.map(t => t.routes.game)) > 1, 'game route should vary')
+  assert.ok(distinct(traps.map(t => t.routes.tools)) > 1, 'tool route should vary')
+  assert.ok(distinct(traps.map(t => t.goal)) > 1, 'goal should vary')
+  assert.ok(distinct(traps.map(t => t.blockMs)) > 1, 'block duration should vary')
+  assert.ok(distinct(traps.map(t => t.moveDelayMs)) > 1, 'move delay should vary')
+})
+
+test('a pinned seed reproduces routes, goal and timers; options still override', () => {
+  const a = createTrap({ seed: 'fixed-seed' }), b = createTrap({ seed: 'fixed-seed' })
+  assert.deepEqual(a.routes, b.routes)
+  assert.equal(a.goal, b.goal)
+  assert.equal(a.blockMs, b.blockMs)
+  assert.equal(a.moveDelayMs, b.moveDelayMs)
+  // A pinned option always wins over the seed, for a deployment that needs stable values.
+  const c = createTrap({ seed: 'fixed-seed', goal: 99, blockMs: 123, moveDelayMs: 7 })
+  assert.equal(c.goal, 99)
+  assert.equal(c.blockMs, 123)
+  assert.equal(c.moveDelayMs, 7)
+})
+
+test('the randomised game route is discoverable from the bait, not guessable', async t => {
+  const { call, game } = await start(t)
+  const listing = await (await call('/internal')).json() as any
+  const arcade = listing.tools.find((x: any) => x.path === game)
+  assert.ok(arcade, 'the /internal listing advertises the live game route')
 })
 
 test('every planted hole is still open when there are no fake records', async t => {

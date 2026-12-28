@@ -84,7 +84,7 @@ test('honoTrap identifies the proxied client via X-Forwarded-For', async () => {
     return { reply: reply(), nexted }
   }
   // Same socket for everyone; identity must come from the forwarded header.
-  const start = await run({ method: 'POST', path: '/internal/arcade/games', headers: { 'x-forwarded-for': '5.5.5.5' }, remote: '127.0.0.1' })
+  const start = await run({ method: 'POST', path: `${trap.routes.game}/games`, headers: { 'x-forwarded-for': '5.5.5.5' }, remote: '127.0.0.1' })
   assert.equal(start.reply!.status, 201, 'game started, visitor quarantined')
   const same = await run({ path: '/', headers: { 'x-forwarded-for': '5.5.5.5' }, remote: '127.0.0.1' })
   assert.equal(same.reply!.status, 503, 'the same forwarded client is blocked')

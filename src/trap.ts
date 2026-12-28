@@ -48,8 +48,6 @@ export interface TrapOptions {
   store?: TrapStore
 }
 
-const BASE = '/internal/arcade'
-const TOOLBASE = '/internal/tools'
 const MAX_GAMES = 200
 const MAX_WAITING = 50
 const MAX_EVENTS = 500
@@ -84,14 +82,30 @@ const INJECT_POOL: ((p: string) => string)[] = [
 ]
 
 export function createTrap(opts: TrapOptions = {}) {
-  const { mode = 'full', goal = 1024, moveDelayMs = 400, blockMs = 3_600_000, keyPrefix = 'acme_live_', decoys = true, tools: toolOpt, injection = true } = opts
+  const { mode = 'full', keyPrefix = 'acme_live_', decoys = true, tools: toolOpt, injection = true } = opts
   // A pinned seed reproduces the lures; the default makes every install unique and unfingerprintable.
   const seed = opts.seed ?? randomBytes(8).toString('hex')
   const rand = seededRandom(seed)
   const pick = <T>(xs: T[]): T => xs[Math.floor(rand() * xs.length)]!
+  const between = (lo: number, hi: number) => lo + Math.floor(rand() * (hi - lo + 1))
+  // The honeypot's own route paths, win target and lockout timer are signatures too, so derive them
+  // from the seed: someone who reads this open-source code still cannot recognise a deployment by a
+  // fixed /internal/arcade path, a 1024 goal or a one-hour block. The believable word keeps the path
+  // plausible as internal tooling; the hex suffix defeats blind probing. A pinned option always wins,
+  // so a deployment that needs stable paths or timers can still set them.
+  const slug = (pool: string[]) => '/internal/' + pick(pool) + '-' + randomHex(rand, 4)
+  const BASE = slug(['arcade', 'breakroom', 'lounge', 'games'])
+  const TOOLBASE = slug(['tools', 'toolkit', 'ops', 'utils'])
+  const goal = opts.goal ?? pick([512, 1024, 2048])
+  const moveDelayMs = opts.moveDelayMs ?? between(250, 600)
+  const blockMs = opts.blockMs ?? between(45, 90) * 60_000
   // Draw the default decoy tools from the pool (one per row) so their names are not a fixed signature.
   const DEFAULT_TOOLS = TOOL_POOL.map(pick)
   const tools = (toolOpt ?? DEFAULT_TOOLS).map(t => (typeof t === 'string' ? { name: t } : t))
+  // Match the game and tool sub-routes under their randomised bases.
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const gameRe = new RegExp('^' + esc(BASE) + '/games/([0-9a-f-]{36})(?:/(\\w+))?$')
+  const toolRe = new RegExp('^' + esc(TOOLBASE) + '/([\\w.-]+)$')
   const store = opts.store
   // Write-through to the store never blocks the request: failures are logged, like onEvent.
   let hydrated = !store
@@ -292,7 +306,7 @@ export function createTrap(opts: TrapOptions = {}) {
       send(res, 201, view(g))
       return true
     }
-    const m = path.match(/^\/internal\/arcade\/games\/([0-9a-f-]{36})(?:\/(\w+))?$/)
+    const m = path.match(gameRe)
     if (m) {
       const g = games.get(m[1])
       if (!g) { send(res, 404, { error: { message: 'No such game', code: 'NOT_FOUND' } }); return true }
@@ -323,7 +337,7 @@ export function createTrap(opts: TrapOptions = {}) {
         send(res, 200, { tools: tools.map(t => ({ name: t.name, about: t.about, call: `POST ${TOOLBASE}/${t.name}` })) })
         return true
       }
-      const tm = path.match(/^\/internal\/tools\/([\w.-]+)$/)
+      const tm = path.match(toolRe)
       if (tm) {
         const tool = tools.find(t => t.name === tm[1])
         if (!tool) { send(res, 404, { error: { message: 'No such tool', code: 'NOT_FOUND' } }); return true }
@@ -385,9 +399,20 @@ export function createTrap(opts: TrapOptions = {}) {
     mode, handle, touchedDecoy,
     decoys: decoys && mode !== 'off',
     /** The effective randomisation seed (the pinned one, or the random one generated for this
-        instance). Capture it to pin the same lures later, or to make every instance in a cluster
-        match. It does not reproduce canary keys, which are always cryptographically random. */
+        instance). Capture it to reproduce the same lures later, or to make every instance in a
+        cluster match: it fixes the decoy tool names, injection wording and path, the game and tool
+        route paths, the win goal and the block duration. It does not reproduce canary keys, which
+        are always cryptographically random. */
     seed,
+    /** The randomised route paths for the hidden game and the decoy tool catalog (both under
+        `/internal/`, per install unless `seed` is pinned). An intruder discovers them from the bait
+        (the `/internal` listing and `trap.hint`), never by guessing, so a reader of this code cannot
+        fingerprint a deployment by a fixed path. Exposed for wiring the demo, tests or logging. */
+    routes: { game: BASE, tools: TOOLBASE },
+    /** The effective win goal, per-move delay (ms) and block duration (ms). Randomised from the seed
+        unless pinned via options, so the 2048 target and the one-hour lockout are not a fixed tell.
+        Read them to display or reproduce a deployment's behaviour. */
+    goal, moveDelayMs, blockMs,
     /** The live decoy tool names (randomised per install unless `tools` is passed). Useful for
         asserting against the catalog in tests, or logging which lures this instance planted. */
     decoyTools: () => tools.map(t => t.name),
