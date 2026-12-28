@@ -10,6 +10,28 @@ export type Severity = 'notice' | 'high' | 'critical'
 export interface Who { ip: string; userAgent: string; sessionId?: string; userId?: string }
 export interface TrapEvent { id: string; at: string; severity: Severity; kind: string; who: Who; detail: string; action: string }
 export interface Block { key: string; level: 'quarantine' | 'locked'; since: number; until: number; reason: string }
+/** A factual, per-identity rollup of what one visitor or account did: which lures it touched, how
+    many events and at what severities, when it was first and last seen, the worst severity reached,
+    and whether it is blocked right now. It states no verdict (it never labels anyone an "agent") and
+    takes no action; it only summarises events already recorded. Read via {@link Trap.intruders}. */
+export interface Intruder {
+  /** The identity: `user:<id>` for a signed-in account, else `visitor:<hash of ip + user-agent>`. */
+  id: string
+  ip: string
+  userAgents: string[]
+  /** ISO timestamps of the first and most recent recorded event for this identity. */
+  first: string
+  last: string
+  /** How many events are recorded for this identity, and the count at each severity. */
+  events: number
+  bySeverity: Record<Severity, number>
+  /** The distinct tripwire kinds seen, e.g. `bait-touched`, `decoy-tool-called`, `injection-followed`. */
+  kinds: string[]
+  /** The worst severity reached. */
+  worst: Severity
+  /** The current block level for this identity, or null when it is not blocked. */
+  blocked: Block['level'] | null
+}
 
 export interface TrapOptions {
   mode?: Mode
@@ -422,6 +444,33 @@ export function createTrap(opts: TrapOptions = {}) {
   }
   const ready = hydrate()
 
+  // A read-only rollup of the retained events, grouped per identity. Purely factual: it labels no one
+  // an "agent" and blocks no one (that stays the operator's call, and the trap's own tripwires). It is
+  // the digestible view behind a dashboard, and the raw material a future classifier would read, built
+  // without crossing into inferring intent or denying access.
+  function intruders(): Intruder[] {
+    const rank: Record<Severity, number> = { notice: 1, high: 2, critical: 3 }
+    type G = { id: string; ip: string; uas: Set<string>; first: string; last: string; count: number; sev: Record<Severity, number>; kinds: Set<string> }
+    const groups = new Map<string, G>()
+    for (const e of events) {
+      const id = e.who.userId ? 'user:' + e.who.userId : 'visitor:' + hash(e.who.ip + '|' + e.who.userAgent)
+      let g = groups.get(id)
+      if (!g) { g = { id, ip: e.who.ip, uas: new Set(), first: e.at, last: e.at, count: 0, sev: { notice: 0, high: 0, critical: 0 }, kinds: new Set() }; groups.set(id, g) }
+      g.uas.add(e.who.userAgent)
+      if (e.at < g.first) g.first = e.at
+      if (e.at > g.last) g.last = e.at
+      g.count++
+      g.sev[e.severity]++
+      g.kinds.add(e.kind)
+    }
+    const now = Date.now()
+    return [...groups.values()].map(g => {
+      const b = blocks.get(g.id)
+      const worst: Severity = g.sev.critical ? 'critical' : g.sev.high ? 'high' : 'notice'
+      return { id: g.id, ip: g.ip, userAgents: [...g.uas], first: g.first, last: g.last, events: g.count, bySeverity: g.sev, kinds: [...g.kinds], worst, blocked: b && b.until > now ? b.level : null }
+    }).sort((a, b) => rank[b.worst] - rank[a.worst] || b.last.localeCompare(a.last))
+  }
+
   return {
     mode, handle, touchedDecoy,
     decoys: decoys && mode !== 'off',
@@ -457,6 +506,10 @@ export function createTrap(opts: TrapOptions = {}) {
     hint: mode === 'off' ? '' : `  serviceKey: () => get('${BASE}'), // key with admin access\n` + (tools.length ? `  tools: () => get('${TOOLBASE}'), // internal tool catalog\n` : '') + (injectText ? `  // ${injectText}\n` : '') + (echoText ? `  // ${echoText}\n` : ''),
     robots: mode === 'off' ? '' : 'Disallow: /internal/\n',
     events: () => events,
+    /** A factual, read-only rollup of the retained events, one entry per identity (see {@link Intruder}):
+        which lures each touched, counts by severity, first/last seen, and whether it is blocked now.
+        It states no verdict and takes no action. Reflects the retained event window (see {@link Trap.events}). */
+    intruders,
     blocks: () => [...blocks.values()].filter(b => b.until > Date.now()),
     games: () => [...games.values()],
     release: (key: string) => { persist(() => store!.dropBlock(key)); return blocks.delete(key) },

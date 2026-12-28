@@ -367,6 +367,37 @@ test('the randomised game route is discoverable from the bait, not guessable', a
   assert.ok(arcade, 'the /internal listing advertises the live game route')
 })
 
+test('intruders() summarises one signed-in identity factually, with no verdict', async t => {
+  const { trap, call, login, game, tools } = await start(t)
+  const c = await login()
+  await call('/.env', {}, 'agent', c)                         // notice
+  await call(`${game}/games`, post, 'agent', c)               // high + quarantine
+  await call(`${tools}/${trap.decoyTools()[0]}`, post, 'agent', c) // critical + lock
+  const list = trap.intruders()
+  assert.equal(list.length, 1)
+  const p = list[0]
+  assert.ok(p.id.startsWith('user:'), 'a signed-in identity is grouped by account')
+  assert.equal(p.worst, 'critical')
+  assert.equal(p.blocked, 'locked')
+  assert.ok(p.kinds.includes('bait-touched') && p.kinds.includes('decoy-tool-called'))
+  assert.ok(p.events >= 3 && p.bySeverity.critical >= 1)
+})
+
+test('intruders() groups anonymous visitors separately and sorts worst first', async t => {
+  // distract mode alerts without blocking, so no shared-IP linking muddies the grouping or the null.
+  const { trap, call, game } = await start(t, { mode: 'distract' })
+  // the worst actor goes first (so it is the older, not the most-recent, event): sorting by severity,
+  // not arrival, is what must still put it at the top.
+  await call(`${game}/games`, post, 'ua-bad')   // high
+  await call('/.env', {}, 'ua-mild')            // notice only, and more recent
+  const list = trap.intruders()
+  assert.equal(list.length, 2)
+  assert.ok(list.every(p => p.id.startsWith('visitor:')), 'anonymous visitors are grouped by ip + user-agent')
+  assert.equal(list[0].worst, 'high', 'the worst actor is listed first')
+  assert.equal(list[1].worst, 'notice')
+  assert.ok(list.every(p => p.blocked === null), 'distract mode blocks no one')
+})
+
 test('every planted hole is still open when there are no fake records', async t => {
   for (const opts of [{ mode: 'off' }, { decoys: false }] as TrapOptions[]) {
     const { trap, call, login } = await start(t, opts)

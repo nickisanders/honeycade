@@ -236,6 +236,24 @@ Each line carries `@timestamp`, `message`, `event.{kind,category,type,action,sev
 severity, kind, action and hashed session id. A lockout maps to `event.type: ["denied"]`. The
 full schema is documented on [`siemAlerts`](src/siem.ts).
 
+## Who tripped what
+
+`trap.events()` is the raw log. `trap.intruders()` is the digestible view: one factual entry per
+identity (a signed-in `user:` or an anonymous `visitor:`), rolling up the retained events.
+
+```js
+for (const who of trap.intruders()) {
+  console.log(who.id, who.worst, who.kinds.join(', '), who.blocked ?? 'not blocked')
+  // visitor:3f… critical bait-touched, decoy-tool-called locked
+}
+```
+
+Each entry has the identity, its IP and user-agents, first/last seen, the event count and a
+`bySeverity` breakdown, the distinct tripwire `kinds`, the `worst` severity reached, and the current
+`blocked` level (or `null`). Entries are sorted worst-first. It states no verdict and takes no
+action: it never calls anyone an "agent" and blocks no one. That is deliberate. A trap classifying
+who it may lock out is a call for the operator, not something the library should decide for you.
+
 ## Try the demo
 
 The demo is a deliberately vulnerable app with a live dashboard, so you can watch an agent
