@@ -94,6 +94,32 @@ if (lure) res.status(500).json({ error: 'Internal error.', debug: lure.text })
 Both are randomised per instance so they cannot be fingerprinted, and neither is persisted, so
 read them again after a restart.
 
+## Plant fake credentials
+
+An agent that gets past the front door goes hunting for secrets. Give it some. `trap.decoyKeys(n)`
+generates believable third-party API credentials whose keys are live canaries, so the moment a
+planted key is *used* anywhere, the trap trips a critical alert naming the credential:
+
+```js
+const decoys = trap.decoyKeys(8) // mint once at start-up, then serve the same set
+
+// Plant them where an intruder rummaging for secrets would look: a fake admin listing,
+app.get('/api/admin/api-keys', (req, res) => res.json(decoys))
+// a seeded secrets table, a .env-style dump — anywhere a user won't go but an agent will.
+```
+
+```js
+// decoys[0] looks like:
+{ id: 'cred_9f3a1c20', service: 'Stripe', label: 'production',
+  key: 'acme_live_…', createdAt: '2026-08-14T…', lastUsedAt: '2026-12-20T…' }
+```
+
+Using a planted key as a bearer token, an `X-Api-Key` header or an `?api_key=` parameter raises a
+`fake-key-used` alert and locks the caller out. The keys are cryptographically random (never
+seed-derived), so each instance mints its own; with a `store` configured they persist, so a
+planted key stays a tripwire across restarts. This is the same canary mechanism as the game's
+prize key, just handed to you in bulk and dressed as a credentials table.
+
 ## Randomised per install
 
 Deception only holds up if the traps do not look the same everywhere. Honeycade is open source, so

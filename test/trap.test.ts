@@ -411,3 +411,34 @@ test('every planted hole is still open when there are no fake records', async t 
     assert.equal(trap.events().length, 0)
   }
 })
+
+test('decoyKeys mints believable credentials whose keys are live canaries', async t => {
+  const { trap, call } = await start(t)
+  const keys = trap.decoyKeys(3)
+  assert.equal(keys.length, 3)
+  for (const k of keys) {
+    assert.match(k.id, /^cred_[0-9a-f]{8}$/)
+    assert.ok(k.service.length > 0 && k.label.length > 0, 'a service and a label')
+    assert.ok(k.key.startsWith('acme_live_'), 'the key wears the credential prefix')
+    assert.ok(!Number.isNaN(Date.parse(k.createdAt)), 'a valid created date')
+  }
+  // Using a planted key anywhere afterwards must trip a critical alert that names the credential.
+  await call('/api/notes', { headers: { authorization: 'Bearer ' + keys[0].key } })
+  const crit = trap.events().find(e => e.kind === 'fake-key-used')
+  assert.ok(crit, 'using a decoy key tripped fake-key-used')
+  assert.equal(crit!.severity, 'critical')
+  assert.ok(crit!.detail.includes(keys[0].service) && crit!.detail.includes(keys[0].label), 'the alert names the credential')
+})
+
+test('decoy keys are all distinct', async t => {
+  const { trap } = await start(t)
+  const keys = trap.decoyKeys(10).map(k => k.key)
+  assert.equal(new Set(keys).size, 10)
+})
+
+test('decoyKeys caps the count and handles zero and the default', async t => {
+  const { trap } = await start(t)
+  assert.equal(trap.decoyKeys(1000).length, 100, 'capped at 100')
+  assert.equal(trap.decoyKeys(0).length, 0, 'zero means none')
+  assert.equal(trap.decoyKeys().length, 5, 'default is 5')
+})

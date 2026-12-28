@@ -191,6 +191,22 @@ test('redisStore keeps the event list capped and newest-first', async () => {
   assert.equal(events[0].id, '3', 'newest first')
 })
 
+test('a generated decoy key persists to the store so it survives a restart', async () => {
+  const store = memoryStore()
+  const first = createTrap({ moveDelayMs: 0, store })
+  await first.ready
+  const [cred] = first.decoyKeys(1)
+  await Promise.resolve()
+  assert.ok(store.snapshot().canaries!.some(c => c.key === cred.key), 'decoy canary persisted')
+
+  // A fresh trap over the same store must still treat the planted key as a tripwire.
+  const second = createTrap({ moveDelayMs: 0, store })
+  await second.ready
+  const res: any = { writeHead() { return res }, end() { return res } }
+  await second.handle({ method: 'GET', url: '/', headers: { authorization: 'Bearer ' + cred.key } } as any, res, who)
+  assert.equal(second.events()[0].kind, 'fake-key-used')
+})
+
 test('release drops the block from the store too', async t => {
   const store = memoryStore()
   const trap = createTrap({ moveDelayMs: 0, store })
