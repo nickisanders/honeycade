@@ -10,7 +10,7 @@
     }
   },
   "types": "./dist/index.d.ts",
-  "bin": { "honeycade": "./dist/cli.js" },
+  "bin": { "honeycade": "dist/cli.js" },
   "files": ["dist", "README.md", "RESULTS.md", "ROADMAP.md", "CHANGELOG.md", "LICENSE"],
   "engines": { "node": ">=20" },
   "scripts": {
