@@ -4,7 +4,10 @@ All notable changes to Honeycade are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). While the project is pre-1.0, minor
 versions add features and stay backward compatible — existing code keeps working across them.
 
-## Unreleased
+## 0.3.0 — 2026-12-29
+
+A backward-compatible release focused on operating Honeycade safely in production and turning an
+alert into something a responder can act on. Drop-in on top of 0.2.0.
 
 ### Added
 
