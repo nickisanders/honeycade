@@ -442,3 +442,47 @@ test('decoyKeys caps the count and handles zero and the default', async t => {
   assert.equal(trap.decoyKeys(0).length, 0, 'zero means none')
   assert.equal(trap.decoyKeys().length, 5, 'default is 5')
 })
+
+test('tarpit drips endless fake data to a locked intruder instead of a flat 403', async t => {
+  // Tiny byte cap so the drip ends in a few records; zero delay so it is quick and deterministic.
+  const { trap, call, tools } = await start(t, { tarpit: { minDelayMs: 0, maxDelayMs: 0, maxMs: 5000, maxBytes: 300 } })
+  const res = await call(`${tools}/${trap.decoyTools()[0]}`, post)
+  assert.equal(res.status, 200, 'the tar-pit answers 200, not 403, so the agent thinks it got data')
+  assert.match(res.headers.get('content-type') ?? '', /application\/json/)
+  const body = await res.text()
+  const parsed = JSON.parse(body)
+  assert.ok(Array.isArray(parsed), 'the drip is a valid JSON array once it finally closes')
+  assert.ok(body.includes('usr_'), 'it carries believable fake records')
+  assert.equal(trap.events()[0].severity, 'critical', 'it is still a critical lockout underneath')
+})
+
+test('tarpit is off by default and normalises clamped config', async t => {
+  const a = createTrap()
+  assert.equal(a.tarpit, null, 'off by default')
+  const b = createTrap({ tarpit: true })
+  assert.equal(b.tarpit?.status, 200, 'true yields the defaults')
+  const c = createTrap({ tarpit: { minDelayMs: 900, maxDelayMs: 100, maxConnections: -5 } })
+  assert.ok(c.tarpit!.maxDelayMs >= c.tarpit!.minDelayMs, 'an inverted delay range is clamped')
+  assert.equal(c.tarpit!.maxConnections, 0, 'a negative connection cap clamps to 0')
+})
+
+test('tarpit respects its connection cap and falls back to an instant 403', async t => {
+  const { trap, call, tools } = await start(t, { tarpit: { maxConnections: 0 } })
+  const res = await call(`${tools}/${trap.decoyTools()[0]}`, post)
+  assert.equal(res.status, 403, 'with no spare capacity a locked intruder still gets the flat 403')
+})
+
+test('a disconnected tarpit frees its slot for the next intruder', async t => {
+  const { trap, call, tools } = await start(t, { tarpit: { minDelayMs: 50, maxDelayMs: 50, maxMs: 5000, maxConnections: 1 } })
+  const tool = trap.decoyTools()[0]
+  // The first locked request takes the only tar-pit slot; abort it mid-drip.
+  const ac = new AbortController()
+  const p = call(`${tools}/${tool}`, { method: 'POST', signal: ac.signal }, 'a').catch(() => {})
+  await new Promise(r => setTimeout(r, 60))
+  ac.abort()
+  await p
+  await new Promise(r => setTimeout(r, 60))
+  // The slot must have been released on disconnect, so the next intruder is tar-pitted too.
+  const res = await call(`${tools}/${tool}`, post, 'b')
+  assert.equal(res.status, 200, 'the freed slot lets the next locked intruder be tar-pitted')
+})

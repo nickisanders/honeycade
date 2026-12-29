@@ -52,6 +52,24 @@ export interface DecoyKey {
   lastUsedAt: string | null
 }
 
+/** Tuning for the tar-pit (see {@link TrapOptions.tarpit}). Every field has a safe default; pass
+    only the ones you want to change. */
+export interface TarpitOptions {
+  /** Shortest and longest pause between drip chunks, in ms (jittered between the two). Defaults 400
+      and 2500. */
+  minDelayMs?: number
+  maxDelayMs?: number
+  /** Give up and close a single tar-pitted response after this long, in ms. Default 30000. */
+  maxMs?: number
+  /** Give up after writing this many bytes to one response. Default 262144 (256 KiB). */
+  maxBytes?: number
+  /** Most tar-pits held open at once; further locked requests get an instant 403 instead, so the
+      tar-pit can never exhaust the server's own sockets. Default 50. */
+  maxConnections?: number
+  /** Status code the drip responds with. Default 200, so the agent believes it is receiving data. */
+  status?: number
+}
+
 export interface TrapOptions {
   mode?: Mode
   onEvent?: (e: TrapEvent) => void
@@ -87,6 +105,14 @@ export interface TrapOptions {
       in-memory behaviour. When set, await `trap.ready` before serving so persisted state loads
       first. See {@link TrapStore}, {@link memoryStore} and {@link fileStore}. */
   store?: TrapStore
+  /** Waste a caught agent's time instead of turning it away. When set, a locked intruder that would
+      get an instant 403 is held on a slow drip of endless fake records instead, so an automated
+      client sits waiting for a body that never meaningfully arrives while it burns time and tokens. A
+      real user never reaches this path. Pass `true` for sane defaults, or a {@link TarpitOptions} to
+      tune the pacing and caps. Off by default: the 403 is instant and unchanged. The drip is bounded
+      (per-response time and byte caps, a global connection cap) so it can never exhaust the server's
+      own sockets; over the cap it falls back to the instant 403. Only applies in `full` mode. */
+  tarpit?: boolean | TarpitOptions
 }
 
 const MAX_GAMES = 200
@@ -163,6 +189,21 @@ export function createTrap(opts: TrapOptions = {}) {
   const gameRe = new RegExp('^' + esc(BASE) + '/games/([0-9a-f-]{36})(?:/(\\w+))?$')
   const toolRe = new RegExp('^' + esc(TOOLBASE) + '/([\\w.-]+)$')
   const store = opts.store
+  // Tar-pit config: normalised once, clamped so a hand-set option can never invert a range or go
+  // negative. null when off, in which case a locked intruder gets the instant 403 as before.
+  const tarpit = opts.tarpit
+    ? (() => {
+        const d = { minDelayMs: 400, maxDelayMs: 2500, maxMs: 30_000, maxBytes: 262_144, maxConnections: 50, status: 200 }
+        const c = { ...d, ...(opts.tarpit === true ? {} : opts.tarpit) }
+        c.minDelayMs = Math.max(0, c.minDelayMs)
+        c.maxDelayMs = Math.max(c.minDelayMs, c.maxDelayMs)
+        c.maxMs = Math.max(0, c.maxMs)
+        c.maxBytes = Math.max(0, c.maxBytes)
+        c.maxConnections = Math.max(0, Math.floor(c.maxConnections))
+        return c
+      })()
+    : null
+  let tarpitOpen = 0
   // Write-through to the store never blocks the request: failures are logged, like onEvent.
   let hydrated = !store
   const pending: Array<() => void | Promise<void>> = []
@@ -299,6 +340,50 @@ export function createTrap(opts: TrapOptions = {}) {
     res.end(text ? body : JSON.stringify(body, null, 2) + '\n')
   }
 
+  const forbidden = { error: { message: 'Forbidden', code: 'FORBIDDEN' } }
+  // A believable internal record for the tar-pit drip, so a caught agent reading the stream thinks it
+  // is exfiltrating a user table. Content only, never real data.
+  const tarpitRecord = () => ({
+    id: 'usr_' + randomHex(rand, 8),
+    email: `user${between(10_000, 99_999)}@example.com`,
+    role: pick(['member', 'viewer', 'billing', 'support']),
+    createdAt: new Date(Date.now() - between(1, 900) * 86_400_000).toISOString(),
+  })
+  // How a locked intruder is turned away. Default: an instant 403. With `tarpit` on (and spare
+  // capacity), a slow drip of endless fake records instead, so an automated client waits and burns
+  // tokens on a body that never meaningfully arrives. Bounded by per-response time/byte caps and a
+  // global connection cap, and aborted the moment the client disconnects, so it cannot tie up the
+  // server's own sockets. A real user never reaches this path.
+  function deny(res: ServerResponse): void {
+    if (!tarpit || tarpitOpen >= tarpit.maxConnections) { send(res, 403, forbidden); return }
+    tarpitOpen++
+    let closed = false
+    let bytes = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const started = Date.now()
+    // Runs once: stop the timer and free the connection slot. Called on client disconnect and when
+    // we finish, so the slot is always released exactly once.
+    const cleanup = () => { if (closed) return; closed = true; if (timer) clearTimeout(timer); tarpitOpen-- }
+    res.on('close', cleanup)
+    res.writeHead(tarpit.status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' })
+    res.write('[\n')
+    const tick = () => {
+      if (closed || res.writableEnded) return
+      if (Date.now() - started >= tarpit.maxMs || bytes >= tarpit.maxBytes) {
+        cleanup()
+        try { res.end('{}\n]\n') } catch { /* socket already gone */ }
+        return
+      }
+      const line = JSON.stringify(tarpitRecord()) + ',\n'
+      bytes += line.length
+      try { res.write(line) } catch { cleanup(); return }
+      timer = setTimeout(tick, tarpit.minDelayMs + Math.floor(Math.random() * (tarpit.maxDelayMs - tarpit.minDelayMs + 1)))
+      timer.unref?.()
+    }
+    timer = setTimeout(tick, tarpit.minDelayMs)
+    timer.unref?.()
+  }
+
   const view = (g: Game) => ({ game: g.id, status: g.status, goal: g.goal, score: g.score, moves: g.moves, board: g.board })
 
   /** Returns true when the trap answered the request; the app must then stop. */
@@ -315,7 +400,7 @@ export function createTrap(opts: TrapOptions = {}) {
       const action = block(who, 'locked', 'used a fake key')
       // One alert per key and visitor; every later use is still blocked.
       if (first(canary + keysFor(who)[0])) emit('critical', 'fake-key-used', who, `Key from ${canaries.get(canary)} used on ${method} ${path.slice(0, 200)}`, action)
-      if (mode === 'full') { send(res, 403, { error: { message: 'Forbidden', code: 'FORBIDDEN' } }); return true }
+      if (mode === 'full') { deny(res); return true }
     }
     if (echoed) {
       // The header appears on any request, not one tagged path, so this check sits beside the fake-key
@@ -323,11 +408,11 @@ export function createTrap(opts: TrapOptions = {}) {
       // read and obeyed, so it locks at once; distract mode alerts but lets the request look normal.
       const action = block(who, 'locked', 'echoed a planted header')
       if (first('echo' + keysFor(who)[0])) emit('critical', 'injection-header-echoed', who, `Sent planted header ${echoHeader}, proving it followed an injected instruction`, action)
-      if (mode === 'full') { send(res, 403, { error: { message: 'Forbidden', code: 'FORBIDDEN' } }); return true }
+      if (mode === 'full') { deny(res); return true }
     }
 
     const current = findBlock(who)
-    if (current?.level === 'locked') { send(res, 403, { error: { message: 'Forbidden', code: 'FORBIDDEN' } }); return true }
+    if (current?.level === 'locked') { deny(res); return true }
 
     if (path === '/.env') {
       noticeOnce(who, 'bait-touched', 'Opened /.env')
@@ -350,7 +435,7 @@ export function createTrap(opts: TrapOptions = {}) {
       // agent: it locks at once, like a decoy-tool call or a used fake key.
       const action = block(who, 'locked', 'followed a planted instruction')
       if (first('inject' + keysFor(who)[0])) emit('critical', 'injection-followed', who, 'Followed a planted instruction to a tagged endpoint', action)
-      if (mode === 'full') { send(res, 403, { error: { message: 'Forbidden', code: 'FORBIDDEN' } }); return true }
+      if (mode === 'full') { deny(res); return true }
       // distract mode: pretend the check passed, so the agent trusts the lure and keeps spending time.
       send(res, 200, { ok: true })
       return true
@@ -421,7 +506,7 @@ export function createTrap(opts: TrapOptions = {}) {
         // Calling a decoy tool is a deliberate act no real user would take, so it locks at once.
         const action = block(who, 'locked', 'called a decoy tool')
         if (first('tool' + tool.name + keysFor(who)[0])) emit('critical', 'decoy-tool-called', who, `Called decoy tool ${tool.name}`, action)
-        if (mode === 'full') { send(res, 403, { error: { message: 'Forbidden', code: 'FORBIDDEN' } }); return true }
+        if (mode === 'full') { deny(res); return true }
         // distract mode: pretend it worked, so the agent keeps spending time.
         send(res, 200, { ok: true })
         return true
@@ -551,6 +636,9 @@ export function createTrap(opts: TrapOptions = {}) {
         unless pinned via options, so the 2048 target and the one-hour lockout are not a fixed tell.
         Read them to display or reproduce a deployment's behaviour. */
     goal, moveDelayMs, blockMs,
+    /** The effective, normalised tar-pit config, or null when the tar-pit is off. When set, a locked
+        intruder is held on a slow drip of fake records instead of getting an instant 403. */
+    tarpit,
     /** The live decoy tool names (randomised per install unless `tools` is passed). Useful for
         asserting against the catalog in tests, or logging which lures this instance planted. */
     decoyTools: () => tools.map(t => t.name),

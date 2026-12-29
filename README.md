@@ -120,6 +120,35 @@ seed-derived), so each instance mints its own; with a `store` configured they pe
 planted key stays a tripwire across restarts. This is the same canary mechanism as the game's
 prize key, just handed to you in bulk and dressed as a credentials table.
 
+## Waste their time (tar-pit)
+
+A locked-out intruder gets an instant 403 by default. Flip on the tar-pit and it gets something
+slower instead: an endless, dripping stream of believable fake records that never quite finishes. An
+automated client sits there waiting for a body that never meaningfully arrives, burning time and
+tokens. A real user never sees it, because a real user never gets locked out.
+
+```js
+const trap = createTrap({ mode: 'full', tarpit: true })
+```
+
+Pass an object instead of `true` to tune the pacing and the caps:
+
+```js
+const trap = createTrap({
+  mode: 'full',
+  tarpit: { minDelayMs: 400, maxDelayMs: 2500, maxMs: 30_000, maxConnections: 50 },
+})
+```
+
+It is bounded on purpose, so it can never become a hole in your own server. Each drip stops after
+`maxMs` or `maxBytes`, no more than `maxConnections` run at once (over the cap a locked client just
+gets the instant 403), and a drip is torn down the moment the client disconnects. It only applies in
+`full` mode. On the proxy, add `--tarpit`:
+
+```bash
+npx honeycade http://localhost:3000 --tarpit
+```
+
 ## Randomised per install
 
 Deception only holds up if the traps do not look the same everywhere. Honeycade is open source, so
@@ -241,7 +270,8 @@ honeycade [14:02:11] CRITICAL injection-header-echoed  203.0.113.9  Sent planted
 ```
 
 Use `--mode distract` to alert without locking anyone out, or `--mode off` to pass everything
-through. Running more than one replica behind a load balancer? Give them all the same `--seed`
+through. Add `--tarpit` to hold a locked agent on a slow drip of fake data instead of a flat 403
+(see [Waste their time](#waste-their-time-tar-pit)). Running more than one replica behind a load balancer? Give them all the same `--seed`
 so they present one consistent honeypot (otherwise each process randomises its own layout and
 an attacker round-robins across mismatched bait paths):
 

@@ -4,6 +4,17 @@ All notable changes to Honeycade are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). While the project is pre-1.0, minor
 versions add features and stay backward compatible — existing code keeps working across them.
 
+## Unreleased
+
+### Added
+
+- **Tar-pit (`tarpit`).** A locked-out intruder can be held on a slow drip of endless fake records
+  instead of getting an instant 403, so a caught agent burns time and tokens on a body that never
+  meaningfully arrives. Off by default and backward compatible. Bounded by per-response time and byte
+  caps and a global connection cap (over the cap it falls back to the 403), and torn down the moment
+  the client disconnects, so it can never tie up the server's own sockets. Pass `tarpit: true` or a
+  `TarpitOptions`; on the proxy, `--tarpit`. Only applies in `full` mode.
+
 ## 0.2.0 — 2026-12-28
 
 A large, fully backward-compatible release: everything needed to deploy Honeycade in front of a
