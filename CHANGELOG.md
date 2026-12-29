@@ -8,6 +8,11 @@ versions add features and stay backward compatible — existing code keeps worki
 
 ### Added
 
+- **Incident view (`trap.incident(id)`).** One intruder's whole story by id (as `intruders()`
+  reports it): the same per-identity rollup plus the ordered event `timeline` (oldest first) and
+  `durationMs` on target. With evidence on, each step carries the request that caused it, so a
+  responder sees the full sequence of what an intruder sent in one object rather than scattered
+  alerts. Factual, like `intruders()`: no verdict, no action.
 - **Per-route exclusions (`ignore`).** Paths the trap leaves completely alone: no bait, no detection
   and no lockout, even for an already-locked intruder, so a false alarm can never take down a health
   check, status page or payment webhook. Accepts a string (exact path or a segment-boundary prefix),

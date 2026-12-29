@@ -555,3 +555,28 @@ test('an ignored path is not blocked even for a locked intruder', async t => {
   assert.equal((await call('/api/notes')).status, 403, 'a normal path is locked')
   assert.notEqual((await call('/healthz')).status, 403, 'the ignored path stays reachable')
 })
+
+test("incident() returns one intruder's full ordered timeline", async t => {
+  const { trap, call, tools } = await start(t, { evidence: true })
+  await call('/.env')                                    // agent: notice
+  await call('/.env', {}, 'other')                       // a different visitor
+  await call(`${tools}/${trap.decoyTools()[0]}`, post)   // agent: critical lockout
+  const id = trap.intruders().find(i => i.worst === 'critical')!.id
+  const inc = trap.incident(id)
+  assert.ok(inc, 'the intruder has an incident')
+  assert.equal(inc!.id, id)
+  assert.equal(inc!.events, 2, "only this identity's events, not the other visitor's")
+  assert.equal(inc!.worst, 'critical')
+  assert.equal(inc!.blocked, 'locked')
+  const ats = inc!.timeline.map(e => e.at)
+  assert.deepEqual(ats, [...ats].sort(), 'the timeline is oldest-first')
+  assert.ok(inc!.timeline.some(e => e.kind === 'bait-touched') && inc!.timeline.some(e => e.kind === 'decoy-tool-called'), 'it holds the whole sequence')
+  assert.ok(inc!.timeline[0].evidence, 'each step carries its request evidence')
+  assert.ok(inc!.durationMs >= 0)
+})
+
+test('incident() is undefined for an unknown identity', async t => {
+  const { trap, call } = await start(t)
+  await call('/.env')
+  assert.equal(trap.incident('visitor:deadbeefdeadbeef'), undefined)
+})

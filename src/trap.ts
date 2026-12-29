@@ -38,6 +38,17 @@ export interface Intruder {
   blocked: Block['level'] | null
 }
 
+/** One intruder's full story: the {@link Intruder} rollup plus the ordered event timeline and the
+    time on target. Read via {@link Trap.incident}. Factual, like {@link Intruder}: it states no
+    verdict and takes no action. */
+export interface Incident extends Intruder {
+  /** Milliseconds between this identity's first and most recent recorded event. */
+  durationMs: number
+  /** This identity's retained events, oldest first. Each carries its {@link TrapEvent.evidence} when
+      evidence capture is on, so the sequence shows exactly what was sent at each step. */
+  timeline: TrapEvent[]
+}
+
 /** A generated decoy credential: a believable third-party API key record whose `key` is a live
     canary. Plant these where an intruder rummaging for secrets would find them (a fake admin
     listing, a seeded secrets table, a `.env`-style dump); using the key anywhere afterwards trips a
@@ -678,12 +689,16 @@ export function createTrap(opts: TrapOptions = {}) {
   // an "agent" and blocks no one (that stays the operator's call, and the trap's own tripwires). It is
   // the digestible view behind a dashboard, and the raw material a future classifier would read, built
   // without crossing into inferring intent or denying access.
+  // The identity an event rolls up under: a signed-in account, else the anonymous visitor (ip +
+  // browser). Block keys share these forms, so blocks.get(id) answers whether an identity is blocked.
+  const idOf = (w: Who): string => (w.userId ? 'user:' + w.userId : 'visitor:' + hash(w.ip + '|' + w.userAgent))
+
   function intruders(): Intruder[] {
     const rank: Record<Severity, number> = { notice: 1, high: 2, critical: 3 }
     type G = { id: string; ip: string; uas: Set<string>; first: string; last: string; count: number; sev: Record<Severity, number>; kinds: Set<string> }
     const groups = new Map<string, G>()
     for (const e of events) {
-      const id = e.who.userId ? 'user:' + e.who.userId : 'visitor:' + hash(e.who.ip + '|' + e.who.userAgent)
+      const id = idOf(e.who)
       let g = groups.get(id)
       if (!g) { g = { id, ip: e.who.ip, uas: new Set(), first: e.at, last: e.at, count: 0, sev: { notice: 0, high: 0, critical: 0 }, kinds: new Set() }; groups.set(id, g) }
       g.uas.add(e.who.userAgent)
@@ -699,6 +714,26 @@ export function createTrap(opts: TrapOptions = {}) {
       const worst: Severity = g.sev.critical ? 'critical' : g.sev.high ? 'high' : 'notice'
       return { id: g.id, ip: g.ip, userAgents: [...g.uas], first: g.first, last: g.last, events: g.count, bySeverity: g.sev, kinds: [...g.kinds], worst, blocked: b && b.until > now ? b.level : null }
     }).sort((a, b) => rank[b.worst] - rank[a.worst] || b.last.localeCompare(a.last))
+  }
+
+  function incident(id: string): Incident | undefined {
+    // events are stored newest-first; present this identity's slice oldest-first as a timeline.
+    const timeline = events.filter(e => idOf(e.who) === id).reverse()
+    if (!timeline.length) return undefined
+    const sev: Record<Severity, number> = { notice: 0, high: 0, critical: 0 }
+    const kinds = new Set<string>()
+    const uas = new Set<string>()
+    for (const e of timeline) { sev[e.severity]++; kinds.add(e.kind); uas.add(e.who.userAgent) }
+    const worst: Severity = sev.critical ? 'critical' : sev.high ? 'high' : 'notice'
+    const first = timeline[0].at, last = timeline[timeline.length - 1].at
+    const b = blocks.get(id)
+    return {
+      id, ip: timeline[0].who.ip, userAgents: [...uas], first, last,
+      events: timeline.length, bySeverity: sev, kinds: [...kinds], worst,
+      blocked: b && b.until > Date.now() ? b.level : null,
+      durationMs: Date.parse(last) - Date.parse(first),
+      timeline,
+    }
   }
 
   return {
@@ -756,6 +791,10 @@ export function createTrap(opts: TrapOptions = {}) {
         which lures each touched, counts by severity, first/last seen, and whether it is blocked now.
         It states no verdict and takes no action. Reflects the retained event window (see {@link Trap.events}). */
     intruders,
+    /** One intruder's full story by id (as {@link intruders} reports it): the same rollup plus the
+        ordered event `timeline` (oldest first, each with its {@link TrapEvent.evidence} when captured)
+        and `durationMs` on target. undefined when no retained event matches. See {@link Incident}. */
+    incident,
     blocks: () => [...blocks.values()].filter(b => b.until > Date.now()),
     games: () => [...games.values()],
     release: (key: string) => { persist(() => store!.dropBlock(key)); return blocks.delete(key) },

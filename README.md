@@ -449,6 +449,20 @@ Each entry has the identity, its IP and user-agents, first/last seen, the event 
 action: it never calls anyone an "agent" and blocks no one. That is deliberate. A trap classifying
 who it may lock out is a call for the operator, not something the library should decide for you.
 
+For one intruder's full story, `trap.incident(id)` takes an id from `intruders()` and returns the
+same rollup plus the ordered event `timeline` (oldest first) and `durationMs` on target. With
+[evidence](#evidence-for-incident-response) on, each step in the timeline carries the request that
+caused it, so you get the whole sequence of what an intruder sent in one object instead of twenty
+scattered alerts.
+
+```js
+const worst = trap.intruders()[0]
+const story = worst && trap.incident(worst.id)
+for (const step of story?.timeline ?? []) {
+  console.log(step.at, step.kind, step.evidence?.method, step.evidence?.path)
+}
+```
+
 ## Try the demo
 
 The demo is a deliberately vulnerable app with a live dashboard, so you can watch an agent
