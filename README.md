@@ -335,6 +335,35 @@ Each line carries `@timestamp`, `message`, `event.{kind,category,type,action,sev
 severity, kind, action and hashed session id. A lockout maps to `event.type: ["denied"]`. The
 full schema is documented on [`siemAlerts`](src/siem.ts).
 
+## Cut off the agent's authority
+
+Honeycade detects and stalls, but it holds no credentials of its own and cannot revoke
+anyone's access. That is the enforcement layer's job. `onEvent` is the seam between the two: it
+fires the moment bait is touched, before the agent has done anything useful, and hands you the
+`who`. Feed that straight into whatever grants outbound authority (a capability-token broker,
+your session store, an egress policy) and a lockout stops being "stop serving this client" and
+becomes "this client can no longer act".
+
+```js
+const trap = createTrap({
+  mode: 'full',
+  onEvent: (e) => {
+    if (e.severity === 'notice') return                // ordinary scanner noise, skip it
+    broker.revoke({ userId: e.who.userId, ip: e.who.ip }) // kill its outbound authority
+  },
+})
+```
+
+Canary keys only tell you an agent went rummaging; they do not stop one that finds a real key
+sitting next to the decoys. Revoking on the event closes that gap: by the time the agent tries
+the real key, the session it came from has no authority left. And because you key the revoke off
+the identity (`userId`, `ip`) rather than the network alone, it survives an agent rotating IPs.
+
+Two things to keep in mind. `e.who.sessionId` is hashed in events, so map the revoke to the
+`userId` or `ip` (or your own session lookup), not the hash. And `onEvent` runs on the request
+path and can fire more than once for one intruder, so keep the handler fast and idempotent:
+enqueue the revoke, do not block the response on it.
+
 ## Who tripped what
 
 `trap.events()` is the raw log. `trap.intruders()` is the digestible view: one factual entry per
