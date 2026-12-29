@@ -8,6 +8,11 @@ versions add features and stay backward compatible — existing code keeps worki
 
 ### Added
 
+- **Per-route exclusions (`ignore`).** Paths the trap leaves completely alone: no bait, no detection
+  and no lockout, even for an already-locked intruder, so a false alarm can never take down a health
+  check, status page or payment webhook. Accepts a string (exact path or a segment-boundary prefix),
+  a RegExp, a predicate, or a list; on the proxy, repeatable `--ignore <path>`. Exposed as
+  `trap.ignores(path)`.
 - **Evidence capture (`evidence`).** Opt in and each alert event carries the triggering request as
   `evidence` — method, path, query and request headers — so incident response sees exactly what the
   agent sent. Secret-bearing headers (authorization, cookie, x-api-key and the per-install echo

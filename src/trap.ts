@@ -8,6 +8,11 @@ export type Mode = 'off' | 'distract' | 'full'
 /** notice: touched bait (bots do this daily). high: played the game. critical: used the fake key. */
 export type Severity = 'notice' | 'high' | 'critical'
 export interface Who { ip: string; userAgent: string; sessionId?: string; userId?: string }
+/** A path to exclude from the trap entirely (see {@link TrapOptions.ignore}). A string matches that
+    exact path and everything beneath it as a path segment (`/healthz` matches `/healthz` and
+    `/healthz/live`, but not `/healthzzz`); a RegExp is tested against the path; a function is a
+    predicate on the path. The query string is not included in the matched path. */
+export type IgnoreRule = string | RegExp | ((path: string) => boolean)
 export interface TrapEvent { id: string; at: string; severity: Severity; kind: string; who: Who; detail: string; action: string; evidence?: Evidence }
 export interface Block { key: string; level: 'quarantine' | 'locked'; since: number; until: number; reason: string }
 /** A factual, per-identity rollup of what one visitor or account did: which lures it touched, how
@@ -139,6 +144,12 @@ export interface TrapOptions {
       cookie, x-api-key and the per-install echo header) are redacted; values are length-capped. Off
       by default. Pass `true` for sane defaults, or an {@link EvidenceOptions} to tune the caps. */
   evidence?: boolean | EvidenceOptions
+  /** Paths the trap never touches: it serves no bait there, records nothing, and never blocks them,
+      even for an already-locked intruder. Make a false alarm safe by keeping health checks, status
+      pages and payment webhooks always reachable. One {@link IgnoreRule} or a list. Note that an
+      ignored path is fully transparent, so detection (canary keys, the echo-header lure) is skipped
+      there too; scope it to endpoints you are willing to leave unwatched. */
+  ignore?: IgnoreRule | IgnoreRule[]
 }
 
 // Headers redacted from captured evidence: they carry credentials or canary tokens, not useful signal.
@@ -241,6 +252,16 @@ export function createTrap(opts: TrapOptions = {}) {
         return c
       })()
     : null
+  // Paths the trap leaves completely alone (health checks, webhooks, status pages). An empty string
+  // rule is dropped so it can never silently disable the whole trap.
+  const ignoreRules = (opts.ignore == null ? [] : Array.isArray(opts.ignore) ? opts.ignore : [opts.ignore])
+    .filter(r => !(typeof r === 'string' && r === ''))
+  const matchIgnore = (rule: IgnoreRule, p: string): boolean => {
+    if (typeof rule === 'function') { try { return !!rule(p) } catch { return false } }
+    if (rule instanceof RegExp) return rule.test(p)
+    return p === rule || p.startsWith(rule.endsWith('/') ? rule : rule + '/')
+  }
+  const isIgnored = (p: string): boolean => ignoreRules.some(r => matchIgnore(r, p))
   // Write-through to the store never blocks the request: failures are logged, like onEvent.
   let hydrated = !store
   const pending: Array<() => void | Promise<void>> = []
@@ -447,6 +468,9 @@ export function createTrap(opts: TrapOptions = {}) {
   async function handle(req: IncomingMessage, res: ServerResponse, who: Who): Promise<boolean> {
     if (mode === 'off') return false
     const path = (req.url ?? '/').split('?')[0]
+    // An ignored path is fully transparent: no bait, no detection, no block. Checked before anything
+    // else so a locked intruder cannot be denied here either.
+    if (isIgnored(path)) return false
     const method = req.method ?? 'GET'
     // Snapshot the request once (only when evidence is on); every alert from this request shares it.
     const ev = captureEvidence(req)
@@ -701,6 +725,9 @@ export function createTrap(opts: TrapOptions = {}) {
     /** The effective, normalised evidence-capture config, or null when off. When set, each alert
         event carries the triggering request as {@link TrapEvent.evidence} (redacted headers). */
     evidence: evidenceCfg,
+    /** Whether a path is excluded from the trap by the configured {@link TrapOptions.ignore} rules.
+        An ignored path is served no bait, records nothing and is never blocked. */
+    ignores: isIgnored,
     /** The live decoy tool names (randomised per install unless `tools` is passed). Useful for
         asserting against the catalog in tests, or logging which lures this instance planted. */
     decoyTools: () => tools.map(t => t.name),

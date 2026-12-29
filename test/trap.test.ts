@@ -524,3 +524,34 @@ test('evidence config clamps caps and truncates long header values', async t => 
   await call('/.env', { headers: { 'x-long': 'abcdefghij' } })
   assert.equal(trap.events()[0].evidence!.headers['x-long'], 'abcde', 'long values are truncated to the cap')
 })
+
+test('ignores() matches by exact/segment-prefix string, regexp and predicate', async t => {
+  const { trap } = await start(t, { ignore: ['/healthz', /^\/metrics/, (p: string) => p.startsWith('/webhook/')] })
+  assert.equal(trap.ignores('/healthz'), true, 'exact match')
+  assert.equal(trap.ignores('/healthz/live'), true, 'segment prefix')
+  assert.equal(trap.ignores('/healthzzz'), false, 'not a loose substring prefix')
+  assert.equal(trap.ignores('/metrics/cpu'), true, 'regexp')
+  assert.equal(trap.ignores('/webhook/stripe'), true, 'predicate')
+  assert.equal(trap.ignores('/api/notes'), false, 'an unlisted path is not ignored')
+})
+
+test('ignore is empty by default and drops an empty-string rule', async t => {
+  const { trap } = await start(t)
+  assert.equal(trap.ignores('/anything'), false, 'nothing is ignored by default')
+  const e = createTrap({ ignore: [''] })
+  assert.equal(e.ignores('/anything'), false, 'an empty rule never matches, so it cannot disable the trap')
+})
+
+test('an ignored path is served no bait and records nothing', async t => {
+  const { trap, call } = await start(t, { ignore: ['/.env'] })
+  const res = await call('/.env')
+  assert.notEqual(res.status, 200, 'the trap did not serve the bait file')
+  assert.equal(trap.events().length, 0, 'no bait-touch recorded for an ignored path')
+})
+
+test('an ignored path is not blocked even for a locked intruder', async t => {
+  const { trap, call, tools } = await start(t, { ignore: ['/healthz'] })
+  await call(`${tools}/${trap.decoyTools()[0]}`, post)   // lock this client
+  assert.equal((await call('/api/notes')).status, 403, 'a normal path is locked')
+  assert.notEqual((await call('/healthz')).status, 403, 'the ignored path stays reachable')
+})

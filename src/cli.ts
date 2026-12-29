@@ -7,20 +7,22 @@ import { createProxy } from './proxy.ts'
 const HELP = `honeycade: a honeypot reverse proxy that catches AI hacking agents.
 
 Usage:
-  honeycade <target-url> [--port <n>] [--mode off|distract|full] [--seed <s>] [--quiet] [--tarpit]
+  honeycade <target-url> [--port <n>] [--mode off|distract|full] [--seed <s>] [--quiet] [--tarpit] [--ignore <path>]
 
 Runs a proxy that serves Honeycade's bait and forwards everything else to <target-url>.
 Point your public port at the proxy and the proxy at your app, in any language.
 
 Options:
-  --port <n>    Port to listen on (default: $PORT or 8080).
-  --mode <m>    off: no trap. distract: alert only. full: alert and lock out (default).
-  --seed <s>    Pin the honeypot layout. Run every replica with the SAME seed so a load
-                balancer presents one consistent trap (default: random per process).
-  --quiet       Do not print an alert line when an intruder trips the trap.
-  --tarpit      Hold a locked-out agent on a slow drip of fake data instead of a flat 403,
-                so it burns time and tokens. Bounded, and a real user never hits it.
-  -h, --help    Show this help.
+  --port <n>     Port to listen on (default: $PORT or 8080).
+  --mode <m>     off: no trap. distract: alert only. full: alert and lock out (default).
+  --seed <s>     Pin the honeypot layout. Run every replica with the SAME seed so a load
+                 balancer presents one consistent trap (default: random per process).
+  --quiet        Do not print an alert line when an intruder trips the trap.
+  --tarpit       Hold a locked-out agent on a slow drip of fake data instead of a flat 403,
+                 so it burns time and tokens. Bounded, and a real user never hits it.
+  --ignore <p>   Leave this path (and everything under it) alone: never bait, block or
+                 record it. Repeatable, e.g. --ignore /healthz --ignore /webhooks.
+  -h, --help     Show this help.
 
 Examples:
   honeycade http://localhost:3000 --port 8080
@@ -44,19 +46,21 @@ let mode: Mode = 'full'
 let seed: string | undefined
 let quiet = false
 let tarpit = false
+const ignore: string[] = []
 for (let i = 1; i < args.length; i++) {
   if (args[i] === '--port') port = Number(args[++i])
   else if (args[i] === '--mode') mode = args[++i] as Mode
   else if (args[i] === '--seed') { seed = args[++i]; if (!seed) { process.stderr.write('honeycade: --seed needs a value\n'); process.exit(1) } }
   else if (args[i] === '--quiet') quiet = true
   else if (args[i] === '--tarpit') tarpit = true
+  else if (args[i] === '--ignore') { const v = args[++i]; if (!v) { process.stderr.write('honeycade: --ignore needs a path\n'); process.exit(1) } ignore.push(v) }
   else { process.stderr.write(`honeycade: unknown argument "${args[i]}"\n`); process.exit(1) }
 }
 if (!Number.isInteger(port) || port < 0 || port > 65535) { process.stderr.write(`honeycade: invalid --port\n`); process.exit(1) }
 if (mode !== 'off' && mode !== 'distract' && mode !== 'full') { process.stderr.write(`honeycade: --mode must be off, distract or full\n`); process.exit(1) }
 
 let proxy
-try { proxy = createProxy(target, { mode, seed, tarpit, onEvent: quiet ? undefined : logAlert }) }
+try { proxy = createProxy(target, { mode, seed, tarpit, ignore: ignore.length ? ignore : undefined, onEvent: quiet ? undefined : logAlert }) }
 catch { process.stderr.write(`honeycade: invalid target URL "${target}"\n`); process.exit(1) }
 
 await proxy.trap.ready

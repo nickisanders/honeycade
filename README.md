@@ -252,6 +252,27 @@ app.use(expressTrap(trap, {
 `extractWho` and `clientIp` are exported too, if you wire `handle` yourself and just want the
 shared identity logic.
 
+## Leave some paths alone
+
+Some endpoints must stay reachable whatever a trap thinks: a load balancer's health check, a payment
+webhook, a status page. Pass `ignore` and the trap skips them entirely, with no bait, no detection
+and no lockout, even for an already-locked intruder:
+
+```js
+const trap = createTrap({
+  ignore: ['/healthz', '/webhooks', /^\/static\//, (path) => path.endsWith('/ping')],
+})
+```
+
+A string matches that path and everything beneath it on a segment boundary (`/healthz` covers
+`/healthz/live` but not `/healthzzz`); a RegExp is tested against the path; a function is a predicate.
+An ignored path is fully transparent, so detection is skipped there too — scope it to endpoints you
+are happy to leave unwatched. On the proxy, repeat `--ignore`:
+
+```bash
+npx honeycade http://localhost:3000 --ignore /healthz --ignore /webhooks
+```
+
 ## No code? Run it as a reverse proxy
 
 If your app is not Node, or you would rather not touch it, put Honeycade in front of it. The
