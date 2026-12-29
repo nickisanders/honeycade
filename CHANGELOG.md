@@ -8,6 +8,12 @@ versions add features and stay backward compatible — existing code keeps worki
 
 ### Added
 
+- **Evidence capture (`evidence`).** Opt in and each alert event carries the triggering request as
+  `evidence` — method, path, query and request headers — so incident response sees exactly what the
+  agent sent. Secret-bearing headers (authorization, cookie, x-api-key and the per-install echo
+  header) are redacted and values are length-capped, so the log never stores a live credential.
+  `siemAlerts` surfaces it as ECS `http.request.method` / `url.path` plus a redacted header map. Off
+  by default; pass `true` or an `EvidenceOptions` (`{ maxHeaders, maxValueLen }`).
 - **Tar-pit (`tarpit`).** A locked-out intruder can be held on a slow drip of endless fake records
   instead of getting an instant 403, so a caught agent burns time and tokens on a body that never
   meaningfully arrives. Off by default and backward compatible. Bounded by per-response time and byte

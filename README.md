@@ -365,6 +365,22 @@ Each line carries `@timestamp`, `message`, `event.{kind,category,type,action,sev
 severity, kind, action and hashed session id. A lockout maps to `event.type: ["denied"]`. The
 full schema is documented on [`siemAlerts`](src/siem.ts).
 
+## Evidence for incident response
+
+Turn on `evidence` and every alert carries the request that tripped it, so a responder sees exactly
+what the agent sent, not just that something fired:
+
+```js
+const trap = createTrap({ onEvent: siemAlerts(), evidence: true })
+```
+
+Each `TrapEvent` then has an `evidence` object with the `method`, `path`, `query` and request
+`headers`. Secret-bearing headers (authorization, cookie, x-api-key and the per-install echo-header
+canary) are redacted to `[redacted]` and values are length-capped, so the log never stores a live
+credential. `siemAlerts` maps it onto ECS `http.request.method` and `url.path`, with the redacted
+header map under the `honeycade` object. Tune the caps with `{ maxHeaders, maxValueLen }`. Off by
+default.
+
 ## Cut off the agent's authority
 
 Honeycade detects and stalls, but it holds no credentials of its own and cannot revoke

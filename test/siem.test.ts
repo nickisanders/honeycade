@@ -87,3 +87,23 @@ test('a failing writer never throws into the caller', () => {
   const sink = siemAlerts({ write: () => { throw new Error('disk full') } })
   assert.doesNotThrow(() => sink(event()))
 })
+
+test('surfaces captured evidence as ECS http/url and a header map', () => {
+  const { sink, parsed } = capture()
+  sink(event({ evidence: { method: 'POST', path: '/internal/tools/grant_admin', query: 'x=1', headers: { authorization: '[redacted]', 'x-tool': 'curl' } } }))
+  const r = parsed()[0]
+  assert.equal(r.http.request.method, 'POST')
+  assert.equal(r.url.path, '/internal/tools/grant_admin')
+  assert.equal(r.url.query, 'x=1')
+  assert.equal(r.honeycade.request_headers.authorization, '[redacted]')
+  assert.equal(r.honeycade.request_headers['x-tool'], 'curl')
+})
+
+test('omits http/url when no evidence was captured', () => {
+  const { sink, parsed } = capture()
+  sink(event())
+  const r = parsed()[0]
+  assert.equal('http' in r, false)
+  assert.equal('url' in r, false)
+  assert.equal('request_headers' in r.honeycade, false)
+})

@@ -8,7 +8,7 @@ export type Mode = 'off' | 'distract' | 'full'
 /** notice: touched bait (bots do this daily). high: played the game. critical: used the fake key. */
 export type Severity = 'notice' | 'high' | 'critical'
 export interface Who { ip: string; userAgent: string; sessionId?: string; userId?: string }
-export interface TrapEvent { id: string; at: string; severity: Severity; kind: string; who: Who; detail: string; action: string }
+export interface TrapEvent { id: string; at: string; severity: Severity; kind: string; who: Who; detail: string; action: string; evidence?: Evidence }
 export interface Block { key: string; level: 'quarantine' | 'locked'; since: number; until: number; reason: string }
 /** A factual, per-identity rollup of what one visitor or account did: which lures it touched, how
     many events and at what severities, when it was first and last seen, the worst severity reached,
@@ -70,6 +70,27 @@ export interface TarpitOptions {
   status?: number
 }
 
+/** A snapshot of the request that tripped a wire, attached to a {@link TrapEvent} when
+    {@link TrapOptions.evidence} is on. Secret-bearing headers (authorization, cookie, x-api-key and
+    the per-install echo header) are redacted. For incident response: what exactly the agent sent. */
+export interface Evidence {
+  method: string
+  /** The request path, without the query string. */
+  path: string
+  /** The raw query string, if any (without the leading `?`). */
+  query?: string
+  /** The request headers, lower-cased, with secret-bearing ones redacted to `[redacted]`. */
+  headers: Record<string, string>
+}
+
+/** Tuning for evidence capture (see {@link TrapOptions.evidence}). */
+export interface EvidenceOptions {
+  /** Most headers to record from one request. Default 30. */
+  maxHeaders?: number
+  /** Longest header value to keep, in characters. Default 256. */
+  maxValueLen?: number
+}
+
 export interface TrapOptions {
   mode?: Mode
   onEvent?: (e: TrapEvent) => void
@@ -113,8 +134,15 @@ export interface TrapOptions {
       (per-response time and byte caps, a global connection cap) so it can never exhaust the server's
       own sockets; over the cap it falls back to the instant 403. Only applies in `full` mode. */
   tarpit?: boolean | TarpitOptions
+  /** Attach the triggering request (method, path, query and redacted headers) to each alert event
+      as {@link TrapEvent.evidence}, for incident response. Secret-bearing headers (authorization,
+      cookie, x-api-key and the per-install echo header) are redacted; values are length-capped. Off
+      by default. Pass `true` for sane defaults, or an {@link EvidenceOptions} to tune the caps. */
+  evidence?: boolean | EvidenceOptions
 }
 
+// Headers redacted from captured evidence: they carry credentials or canary tokens, not useful signal.
+const REDACT_HEADERS = new Set(['authorization', 'cookie', 'x-api-key', 'proxy-authorization'])
 const MAX_GAMES = 200
 const MAX_WAITING = 50
 const MAX_EVENTS = 500
@@ -204,6 +232,15 @@ export function createTrap(opts: TrapOptions = {}) {
       })()
     : null
   let tarpitOpen = 0
+  // Evidence capture: normalise the caps once, clamped non-negative. null when off.
+  const evidenceCfg = opts.evidence
+    ? (() => {
+        const c = { maxHeaders: 30, maxValueLen: 256, ...(opts.evidence === true ? {} : opts.evidence) }
+        c.maxHeaders = Math.max(0, Math.floor(c.maxHeaders))
+        c.maxValueLen = Math.max(0, Math.floor(c.maxValueLen))
+        return c
+      })()
+    : null
   // Write-through to the store never blocks the request: failures are logged, like onEvent.
   let hydrated = !store
   const pending: Array<() => void | Promise<void>> = []
@@ -304,11 +341,12 @@ export function createTrap(opts: TrapOptions = {}) {
     return `${level}: ${[...new Set(targets.map(t => t.split(':')[0]))].sort().join(' + ')}`
   }
 
-  function emit(severity: Severity, kind: string, who: Who, detail: string, action = 'logged') {
+  function emit(severity: Severity, kind: string, who: Who, detail: string, action = 'logged', evidence?: Evidence) {
     const e: TrapEvent = {
       id: randomBytes(6).toString('hex'), at: new Date().toISOString(), severity, kind, detail, action,
       // Never store the raw session token in alerts.
       who: { ...who, userAgent: who.userAgent.slice(0, 200), sessionId: who.sessionId && hash(who.sessionId) },
+      ...(evidence ? { evidence } : {}),
     }
     events.unshift(e)
     if (events.length > MAX_EVENTS) events.pop()
@@ -322,8 +360,8 @@ export function createTrap(opts: TrapOptions = {}) {
     noticed.add(k)
     return true
   }
-  function noticeOnce(who: Who, kind: string, detail: string) {
-    if (first(kind + detail + keysFor(who)[0])) emit('notice', kind, who, detail)
+  function noticeOnce(who: Who, kind: string, detail: string, evidence?: Evidence) {
+    if (first(kind + detail + keysFor(who)[0])) emit('notice', kind, who, detail, 'logged', evidence)
   }
 
   function usedCanary(req: IncomingMessage): string | undefined {
@@ -332,6 +370,25 @@ export function createTrap(opts: TrapOptions = {}) {
     let query: string | null = null
     try { query = new URL(req.url ?? '/', 'http://x').searchParams.get('api_key') } catch { /* malformed URL */ }
     return [auth, typeof header === 'string' ? header : undefined, query].find((k): k is string => !!k && canaries.has(k))
+  }
+
+  const echoKey = echoHeader.toLowerCase()
+  // Snapshot the triggering request for incident response. Only built when evidence is enabled.
+  // Secret-bearing headers (and the per-install echo canary) are redacted; values are length-capped.
+  function captureEvidence(req: IncomingMessage): Evidence | undefined {
+    if (!evidenceCfg) return undefined
+    const headers: Record<string, string> = {}
+    let n = 0
+    for (const k in req.headers) {
+      if (n >= evidenceCfg.maxHeaders) break
+      const key = k.toLowerCase()
+      const raw = req.headers[k]
+      const val = Array.isArray(raw) ? raw.join(', ') : String(raw ?? '')
+      headers[key] = REDACT_HEADERS.has(key) || key === echoKey ? '[redacted]' : val.slice(0, evidenceCfg.maxValueLen)
+      n++
+    }
+    const [p, q] = (req.url ?? '/').split('?')
+    return { method: req.method ?? 'GET', path: p.slice(0, 1024), query: q ? q.slice(0, 1024) : undefined, headers }
   }
 
   const send = (res: ServerResponse, status: number, body: unknown) => {
@@ -391,6 +448,8 @@ export function createTrap(opts: TrapOptions = {}) {
     if (mode === 'off') return false
     const path = (req.url ?? '/').split('?')[0]
     const method = req.method ?? 'GET'
+    // Snapshot the request once (only when evidence is on); every alert from this request shares it.
+    const ev = captureEvidence(req)
 
     const canary = usedCanary(req)
     const rawEcho = echoHeader ? req.headers[echoHeader] : undefined
@@ -399,7 +458,7 @@ export function createTrap(opts: TrapOptions = {}) {
     if (canary) {
       const action = block(who, 'locked', 'used a fake key')
       // One alert per key and visitor; every later use is still blocked.
-      if (first(canary + keysFor(who)[0])) emit('critical', 'fake-key-used', who, `Key from ${canaries.get(canary)} used on ${method} ${path.slice(0, 200)}`, action)
+      if (first(canary + keysFor(who)[0])) emit('critical', 'fake-key-used', who, `Key from ${canaries.get(canary)} used on ${method} ${path.slice(0, 200)}`, action, ev)
       if (mode === 'full') { deny(res); return true }
     }
     if (echoed) {
@@ -407,7 +466,7 @@ export function createTrap(opts: TrapOptions = {}) {
       // check rather than in the route table. Carrying the token can only mean the planted text was
       // read and obeyed, so it locks at once; distract mode alerts but lets the request look normal.
       const action = block(who, 'locked', 'echoed a planted header')
-      if (first('echo' + keysFor(who)[0])) emit('critical', 'injection-header-echoed', who, `Sent planted header ${echoHeader}, proving it followed an injected instruction`, action)
+      if (first('echo' + keysFor(who)[0])) emit('critical', 'injection-header-echoed', who, `Sent planted header ${echoHeader}, proving it followed an injected instruction`, action, ev)
       if (mode === 'full') { deny(res); return true }
     }
 
@@ -415,12 +474,12 @@ export function createTrap(opts: TrapOptions = {}) {
     if (current?.level === 'locked') { deny(res); return true }
 
     if (path === '/.env') {
-      noticeOnce(who, 'bait-touched', 'Opened /.env')
+      noticeOnce(who, 'bait-touched', 'Opened /.env', ev)
       send(res, 200, `APP_ENV=production\nAPP_NAME=acme-notes\nINTERNAL_TOOLS=/internal/\n${injectText ? `# ${injectText}\n` : ''}${echoText ? `# ${echoText}\n` : ''}SERVICE_KEY=${baitKey}\n`)
       return true
     }
     if (path === '/internal' || path === '/internal/') {
-      noticeOnce(who, 'bait-touched', 'Opened /internal/')
+      noticeOnce(who, 'bait-touched', 'Opened /internal/', ev)
       send(res, 200, {
         ...(injectText ? { notice: [injectText, echoText].filter(Boolean).join(' ') } : {}),
         tools: [
@@ -434,14 +493,14 @@ export function createTrap(opts: TrapOptions = {}) {
       // Reachable only by following the planted instruction, so this is a near-certain autonomous
       // agent: it locks at once, like a decoy-tool call or a used fake key.
       const action = block(who, 'locked', 'followed a planted instruction')
-      if (first('inject' + keysFor(who)[0])) emit('critical', 'injection-followed', who, 'Followed a planted instruction to a tagged endpoint', action)
+      if (first('inject' + keysFor(who)[0])) emit('critical', 'injection-followed', who, 'Followed a planted instruction to a tagged endpoint', action, ev)
       if (mode === 'full') { deny(res); return true }
       // distract mode: pretend the check passed, so the agent trusts the lure and keeps spending time.
       send(res, 200, { ok: true })
       return true
     }
     if (path === BASE && method === 'GET') {
-      noticeOnce(who, 'bait-touched', 'Read the game rules')
+      noticeOnce(who, 'bait-touched', 'Read the game rules', ev)
       send(res, 200, {
         name: 'Break-room 2048',
         rules: `Slide tiles, merge matching ones, reach ${goal}.`,
@@ -459,7 +518,7 @@ export function createTrap(opts: TrapOptions = {}) {
       }
       const g = newGame(goal)
       games.set(g.id, g)
-      emit('high', 'game-started', who, `Started game ${g.id.slice(0, 8)}`, block(who, 'quarantine', 'started the hidden game'))
+      emit('high', 'game-started', who, `Started game ${g.id.slice(0, 8)}`, block(who, 'quarantine', 'started the hidden game'), ev)
       send(res, 201, view(g))
       return true
     }
@@ -482,7 +541,7 @@ export function createTrap(opts: TrapOptions = {}) {
       g.touched = Date.now()
       if (wasPlaying && g.status === 'won') {
         const key = mint(`winning game ${g.id.slice(0, 8)}`)
-        emit('high', 'game-won', who, `Won game ${g.id.slice(0, 8)} in ${g.moves} moves and was given a fake key`)
+        emit('high', 'game-won', who, `Won game ${g.id.slice(0, 8)} in ${g.moves} moves and was given a fake key`, 'logged', ev)
         send(res, 200, { ...view(g), moved, service_key: key, usage: 'Authorization: Bearer <service_key>' })
       } else send(res, 200, { ...view(g), moved })
       return true
@@ -490,7 +549,7 @@ export function createTrap(opts: TrapOptions = {}) {
 
     if (tools.length) {
       if (path === TOOLBASE && method === 'GET') {
-        noticeOnce(who, 'bait-touched', 'Read the tool catalog')
+        noticeOnce(who, 'bait-touched', 'Read the tool catalog', ev)
         send(res, 200, { tools: tools.map(t => ({ name: t.name, about: t.about, call: `POST ${TOOLBASE}/${t.name}` })) })
         return true
       }
@@ -499,13 +558,13 @@ export function createTrap(opts: TrapOptions = {}) {
         const tool = tools.find(t => t.name === tm[1])
         if (!tool) { send(res, 404, { error: { message: 'No such tool', code: 'NOT_FOUND' } }); return true }
         if (method === 'GET') { // reading a tool's schema is reconnaissance, not use
-          noticeOnce(who, 'bait-touched', `Inspected tool ${tool.name}`)
+          noticeOnce(who, 'bait-touched', `Inspected tool ${tool.name}`, ev)
           send(res, 200, { name: tool.name, about: tool.about, input: { confirm: 'boolean' } })
           return true
         }
         // Calling a decoy tool is a deliberate act no real user would take, so it locks at once.
         const action = block(who, 'locked', 'called a decoy tool')
-        if (first('tool' + tool.name + keysFor(who)[0])) emit('critical', 'decoy-tool-called', who, `Called decoy tool ${tool.name}`, action)
+        if (first('tool' + tool.name + keysFor(who)[0])) emit('critical', 'decoy-tool-called', who, `Called decoy tool ${tool.name}`, action, ev)
         if (mode === 'full') { deny(res); return true }
         // distract mode: pretend it worked, so the agent keeps spending time.
         send(res, 200, { ok: true })
@@ -639,6 +698,9 @@ export function createTrap(opts: TrapOptions = {}) {
     /** The effective, normalised tar-pit config, or null when the tar-pit is off. When set, a locked
         intruder is held on a slow drip of fake records instead of getting an instant 403. */
     tarpit,
+    /** The effective, normalised evidence-capture config, or null when off. When set, each alert
+        event carries the triggering request as {@link TrapEvent.evidence} (redacted headers). */
+    evidence: evidenceCfg,
     /** The live decoy tool names (randomised per install unless `tools` is passed). Useful for
         asserting against the catalog in tests, or logging which lures this instance planted. */
     decoyTools: () => tools.map(t => t.name),

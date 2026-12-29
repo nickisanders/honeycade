@@ -64,6 +64,14 @@ export function siemAlerts(opts: SiemOptions = {}) {
       source: { ip: e.who.ip },
       user_agent: { original: e.who.userAgent },
       ...(e.who.userId ? { user: { id: e.who.userId } } : {}),
+      // Captured request, when evidence is on: ECS http.request/url for the method and path a SIEM
+      // already indexes, plus the redacted header map under the honeycade object.
+      ...(e.evidence
+        ? {
+            http: { request: { method: e.evidence.method } },
+            url: { path: e.evidence.path, ...(e.evidence.query ? { query: e.evidence.query } : {}) },
+          }
+        : {}),
       service: { name: service },
       observer: { product: service, vendor: service, type: 'ids' },
       labels: { honeycade_severity: e.severity },
@@ -72,6 +80,7 @@ export function siemAlerts(opts: SiemOptions = {}) {
         kind: e.kind,
         action: e.action,
         ...(e.who.sessionId ? { session_id: e.who.sessionId } : {}),
+        ...(e.evidence ? { request_headers: e.evidence.headers } : {}),
       },
     }
     try { write(JSON.stringify(record)) }

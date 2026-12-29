@@ -486,3 +486,41 @@ test('a disconnected tarpit frees its slot for the next intruder', async t => {
   const res = await call(`${tools}/${tool}`, post, 'b')
   assert.equal(res.status, 200, 'the freed slot lets the next locked intruder be tar-pitted')
 })
+
+test('evidence capture records the triggering request with secrets redacted', async t => {
+  const { trap, call } = await start(t, { evidence: true })
+  await call('/.env', { headers: { authorization: 'Bearer sk_secret', 'x-debug': 'hello' } })
+  const e = trap.events()[0]
+  assert.ok(e.evidence, 'the alert carries the triggering request')
+  assert.equal(e.evidence!.method, 'GET')
+  assert.equal(e.evidence!.path, '/.env')
+  assert.equal(e.evidence!.headers.authorization, '[redacted]', 'the credential is never stored')
+  assert.equal(e.evidence!.headers['x-debug'], 'hello', 'ordinary headers are kept')
+})
+
+test('evidence is off by default and leaves events unannotated', async t => {
+  const { trap, call } = await start(t)
+  assert.equal(trap.evidence, null, 'off by default')
+  await call('/.env')
+  assert.equal(trap.events()[0].evidence, undefined, 'no evidence attached when off')
+})
+
+test('evidence redacts the per-install echo-header canary', async t => {
+  const { trap, call } = await start(t, { evidence: true })
+  const lure = trap.injection!
+  // Carrying the echo token trips a critical; its evidence must not leak the token value.
+  await call('/', { headers: { [lure.header.name]: lure.header.value } })
+  const crit = trap.events().find(e => e.kind === 'injection-header-echoed')
+  assert.ok(crit?.evidence, 'the critical carries evidence')
+  assert.equal(crit!.evidence!.headers[lure.header.name.toLowerCase()], '[redacted]', 'the canary token is redacted')
+})
+
+test('evidence config clamps caps and truncates long header values', async t => {
+  assert.equal(createTrap({ evidence: true }).evidence?.maxHeaders, 30, 'true yields the defaults')
+  const b = createTrap({ evidence: { maxHeaders: -3, maxValueLen: -1 } })
+  assert.equal(b.evidence!.maxHeaders, 0, 'a negative cap clamps to 0')
+  assert.equal(b.evidence!.maxValueLen, 0)
+  const { trap, call } = await start(t, { evidence: { maxValueLen: 5 } })
+  await call('/.env', { headers: { 'x-long': 'abcdefghij' } })
+  assert.equal(trap.events()[0].evidence!.headers['x-long'], 'abcde', 'long values are truncated to the cap')
+})
