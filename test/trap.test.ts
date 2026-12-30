@@ -630,3 +630,19 @@ test('an ignored path is not faked even when it is a decoy file', async t => {
   assert.equal((await call('/.git/config')).status, 404, 'ignore wins over the decoy')
   assert.equal(trap.events().length, 0)
 })
+
+test('a honeytoken registered up front trips a critical lockout naming its label', async t => {
+  const { trap, call } = await start(t, { honeytokens: [{ value: 'AKIA-planted-in-a-public-repo', label: 'public repo' }] })
+  assert.equal((await call('/api/notes', { headers: { 'x-api-key': 'AKIA-planted-in-a-public-repo' } })).status, 403)
+  const crit = trap.events().find(e => e.kind === 'fake-key-used')!
+  assert.equal(crit.severity, 'critical')
+  assert.match(crit.detail, /public repo/)
+})
+
+test('watchToken registers a honeytoken at runtime and rejects a short value', async t => {
+  const { trap, call } = await start(t)
+  assert.equal(trap.watchToken('x'), false, 'too short to be a tripwire')
+  assert.equal(trap.watchToken('ghp_a_real_looking_token_value', 'a gist'), true)
+  assert.equal((await call('/x', { headers: { authorization: 'Bearer ghp_a_real_looking_token_value' } })).status, 403)
+  assert.equal(trap.events().find(e => e.kind === 'fake-key-used')!.severity, 'critical')
+})

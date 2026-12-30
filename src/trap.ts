@@ -170,6 +170,14 @@ export interface TrapOptions {
       your app, so only use paths your app never serves; use {@link TrapOptions.ignore} to carve out a
       collision. Read the effective paths back from {@link Trap.decoyFiles}. */
   decoyFiles?: boolean | string[]
+  /** Bring-your-own honeytokens: decoy values you have planted somewhere Honeycade does not itself
+      serve — a fake key in a public repo or gist, a seeded row in a database, a value dropped in a
+      log or config. Any later use of one against the app (bearer token, `X-Api-Key` or `?api_key=`)
+      trips a critical `fake-key-used` lockout, exactly like {@link Trap.decoyKeys}, naming the label.
+      Pass strings, or `{ value, label }` to name the source in the alert. Add more at runtime with
+      {@link Trap.watchToken}. Values shorter than 8 characters are ignored, so a common string can
+      never become a tripwire that catches real traffic. Never register a real secret. */
+  honeytokens?: (string | { value: string; label?: string })[]
 }
 
 // Headers redacted from captured evidence: they carry credentials or canary tokens, not useful signal.
@@ -303,15 +311,29 @@ export function createTrap(opts: TrapOptions = {}) {
   const events: TrapEvent[] = []
   let waiting = 0
 
-  const mint = (origin: string) => {
-    const key = keyPrefix + randomBytes(20).toString('hex')
+  const registerCanary = (key: string, origin: string) => {
     canaries.set(key, origin)
     persist(() => store!.putCanary(key, origin))
     // The first entry is the key in the bait file; it must survive eviction.
     if (canaries.size > MAX_TRACKED) canaries.delete([...canaries.keys()][1])
     return key
   }
+  const mint = (origin: string) => registerCanary(keyPrefix + randomBytes(20).toString('hex'), origin)
   const baitKey = mint('the bait file /.env')
+  // Bring-your-own honeytokens: register a decoy value you planted somewhere Honeycade does not serve
+  // (a fake key in a public repo, a seeded database row, a value dropped in logs). Any later use of it
+  // against the app trips the same critical `fake-key-used` lockout. A short value is rejected, so a
+  // common string can never become a tripwire that catches real traffic. Never register a real secret.
+  const watchToken = (value: string, label = 'a honeytoken'): boolean => {
+    const v = typeof value === 'string' ? value.trim() : ''
+    if (v.length < 8) return false
+    registerCanary(v, label)
+    return true
+  }
+  for (const h of opts.honeytokens ?? []) {
+    const value = typeof h === 'string' ? h : h?.value
+    watchToken(typeof value === 'string' ? value : '', (typeof h === 'string' ? undefined : h?.label) ?? 'a honeytoken')
+  }
   // A per-install path and wording that exist nowhere but inside the planted instruction below, so a
   // request to the path can only come from something that read that text and followed it. Both derive
   // from the seed: random per instance by default, reproducible when a seed is pinned. Not persisted.
@@ -823,6 +845,11 @@ export function createTrap(opts: TrapOptions = {}) {
         credential. The keys are cryptographically random (never seed-derived), so every instance
         mints its own; call once at start-up and serve the same set, rather than per request. */
     decoyKeys,
+    /** Register a honeytoken at runtime (see {@link TrapOptions.honeytokens}): a decoy value you
+        planted somewhere Honeycade does not serve, whose use against the app then trips a critical
+        `fake-key-used` lockout naming `label`. Returns false if the value is shorter than 8
+        characters (ignored, so a common string never becomes a tripwire). Never pass a real secret. */
+    watchToken,
     /** The randomised injection lures, or undefined when disabled or mode is off. Two shapes of hidden
         instruction, both already planted in the bait and both a critical, instant lockout when obeyed;
         plant either `text` anywhere else an agent reads but a user will not (API error bodies, data

@@ -207,6 +207,21 @@ test('a generated decoy key persists to the store so it survives a restart', asy
   assert.equal(second.events()[0].kind, 'fake-key-used')
 })
 
+test('a honeytoken persists to the store so it survives a restart', async () => {
+  const store = memoryStore()
+  const first = createTrap({ moveDelayMs: 0, store, honeytokens: ['planted-token-in-a-gist'] })
+  await first.ready
+  await Promise.resolve()
+  assert.ok(store.snapshot().canaries!.some(c => c.key === 'planted-token-in-a-gist'), 'honeytoken persisted')
+
+  // A fresh trap over the same store must still treat the planted token as a tripwire.
+  const second = createTrap({ moveDelayMs: 0, store })
+  await second.ready
+  const res: any = { writeHead() { return res }, end() { return res } }
+  await second.handle({ method: 'GET', url: '/', headers: { authorization: 'Bearer planted-token-in-a-gist' } } as any, res, who)
+  assert.equal(second.events()[0].kind, 'fake-key-used')
+})
+
 test('reload converges a running instance on another instance’s runtime lockout', async () => {
   const store = memoryStore()
   const a = createTrap({ moveDelayMs: 0, store })

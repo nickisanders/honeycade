@@ -8,6 +8,13 @@ versions add features and stay backward compatible — existing code keeps worki
 
 ### Added
 
+- **Bring-your-own honeytokens (`honeytokens`, `trap.watchToken`).** Register decoy values you have
+  planted somewhere Honeycade does not serve — a fake key in a public repo, a seeded database row, a
+  value dropped in a log — and any later use of one against the app trips the same critical
+  `fake-key-used` lockout, naming the label. Seed them at construction or add more at runtime. Values
+  shorter than 8 characters are ignored, so a common string never becomes a tripwire for real
+  traffic. Persists with a `store`.
+
 - **Decoy files (`decoyFiles`).** Believable fakes served at the filesystem-artifact paths an agent
   or scanner probes first — `/.git/config`, `/.aws/credentials`, `/.ssh/id_rsa`, `/.npmrc`,
   `/wp-config.php`, `/backup.sql`. Each is a `bait-touched` tripwire like `/.env`, and most embed a

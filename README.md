@@ -120,6 +120,29 @@ seed-derived), so each instance mints its own; with a `store` configured they pe
 planted key stays a tripwire across restarts. This is the same canary mechanism as the game's
 prize key, just handed to you in bulk and dressed as a credentials table.
 
+### Bring your own honeytokens
+
+Already planted a decoy somewhere Honeycade does not serve, like a fake key in a public repo, a
+seeded row in your database, or a value dropped in a log? Register it and any use of it against the
+app trips the same critical lockout:
+
+```js
+const trap = createTrap({
+  honeytokens: [
+    'AKIA' + '...',                                    // a fake AWS key committed to a public repo
+    { value: 'ghp_...', label: 'leaked CI token' },    // name the source so the alert says where
+  ],
+})
+
+trap.watchToken('sk_live_...', 'pastebin dump') // or register more at runtime
+```
+
+Using a registered value as a bearer token, an `X-Api-Key` header or an `?api_key=` parameter raises
+a `fake-key-used` alert naming the label and locks the caller out, exactly like a planted decoy key.
+Values shorter than 8 characters are ignored, so a common string can never become a tripwire that
+catches real traffic. Register only decoys you have placed, never a real secret. With a `store`
+configured they persist across restarts.
+
 ## Catch recon on the usual files
 
 Before an agent finds your app's real routes, it probes the files every scanner checks first:
