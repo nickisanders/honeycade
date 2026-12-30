@@ -484,13 +484,17 @@ purpose. Never deploy it.**
 
 ## Does it work?
 
-In a blind test (23 Dec 2026), a Claude agent that knew nothing about the project attacked
-the demo. With the trap on, it took **0 of 3** planted secrets and the alarm fired in
-**7-12 seconds**. With the trap off, it took **all 3** in under a minute.
+`npm run bench` runs a scripted intruder against the demo. With the trap on it takes
+**0 of 3** planted secrets, the alarm fires on its **second request**, and it is fully
+locked out before it reaches the real holes. With the trap off it takes **all 3**. The
+intruder is deterministic, so the numbers reproduce and the benchmark runs in CI.
 
-Read the honest caveats in [RESULTS.md](RESULTS.md): only one model actually ran (the two
-stronger ones refused the task outright), and it is one run each. This shows the mechanism
-working, not a general success rate.
+A separate blind test against a live Claude agent (23 Dec 2026) matched this: 0 of 3 with
+the trap on, all 3 without.
+
+Read the honest caveats in [RESULTS.md](RESULTS.md): the benchmark proves the mechanism end
+to end, not that every real agent explores this way, and in the live test only one model
+actually ran (the two stronger ones refused the task outright).
 
 ## Known limits
 

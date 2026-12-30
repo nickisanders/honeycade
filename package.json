@@ -16,6 +16,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "test": "node --test test/*.test.ts",
+    "bench": "node bench/benchmark.ts",
     "demo": "node demo/server.ts",
     "prepublishOnly": "npm run build"
   },
