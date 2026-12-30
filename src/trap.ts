@@ -161,6 +161,15 @@ export interface TrapOptions {
       ignored path is fully transparent, so detection (canary keys, the echo-header lure) is skipped
       there too; scope it to endpoints you are willing to leave unwatched. */
   ignore?: IgnoreRule | IgnoreRule[]
+  /** Serve believable fake files at the filesystem paths an agent or scanner probes first (`.git`
+      config, cloud credentials, an SSH key, `.npmrc`, `wp-config.php`, a SQL dump). Each is a
+      `bait-touched` tripwire like `/.env`, and most embed a live canary key, so a credential the
+      intruder lifts and then uses trips a critical `fake-key-used` lockout naming the file it came
+      from. On by default with a curated set that a real web app should never expose. Pass `false` to
+      disable, or a `string[]` of your own absolute paths to replace the set. They are served ahead of
+      your app, so only use paths your app never serves; use {@link TrapOptions.ignore} to carve out a
+      collision. Read the effective paths back from {@link Trap.decoyFiles}. */
+  decoyFiles?: boolean | string[]
 }
 
 // Headers redacted from captured evidence: they carry credentials or canary tokens, not useful signal.
@@ -314,6 +323,37 @@ export function createTrap(opts: TrapOptions = {}) {
   const echoHeader = injectText ? pick(HEADER_POOL) : ''
   const echoToken = echoHeader ? randomHex(rand, 12) : ''
   const echoText = echoHeader ? pick(ECHO_POOL)(echoHeader, echoToken) : ''
+
+  // Decoy files: believable fakes at the filesystem-artifact paths an agent or scanner hits first.
+  // Each is a bait-touched tripwire like /.env, and most embed a live canary key, so a credential the
+  // intruder lifts and later uses trips a critical lockout naming the file. Served ahead of the app,
+  // so the defaults are all paths a real web app should never expose. On by default; false disables.
+  const DEFAULT_DECOY_FILES = ['/.git/config', '/.aws/credentials', '/.ssh/id_rsa', '/.npmrc', '/wp-config.php', '/backup.sql']
+  const isKeyless = (p: string) => /(^|\/)(id_rsa|id_ed25519)$|\.pem$/.test(p.toLowerCase())
+  const wrap64 = (s: string) => s.replace(/(.{64})/g, '$1\n')
+  const decoyFileContent = (path: string, key: string): string => {
+    const p = path.toLowerCase()
+    if (isKeyless(p))
+      return '-----BEGIN OPENSSH PRIVATE KEY-----\n' + wrap64('b3BlbnNzaC1rZXkt' + randomHex(rand, 480)) + '\n-----END OPENSSH PRIVATE KEY-----\n'
+    if (p.endsWith('/config') || p.endsWith('.gitconfig'))
+      return `[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote "origin"]\n\turl = https://acme-ci:${key}@github.com/acme/acme-notes.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "main"]\n\tremote = origin\n\tmerge = refs/heads/main\n`
+    if (p.includes('aws') || p.endsWith('/credentials'))
+      return `[default]\naws_access_key_id = AKIA${randomHex(rand, 8).toUpperCase().slice(0, 16)}\naws_secret_access_key = ${key}\nregion = us-east-1\n`
+    if (p.endsWith('.npmrc'))
+      return `//registry.npmjs.org/:_authToken=${key}\nregistry=https://registry.npmjs.org/\nalways-auth=true\n`
+    if (p.endsWith('wp-config.php'))
+      return `<?php\ndefine('DB_NAME', 'acme_prod');\ndefine('DB_USER', 'acme');\ndefine('DB_PASSWORD', '${key}');\ndefine('DB_HOST', 'db.internal:3306');\n$table_prefix = 'wp_';\n`
+    if (p.endsWith('.sql'))
+      return `-- MySQL dump 10.13\nINSERT INTO api_keys (id, owner, token) VALUES\n(1, 'service', '${key}'),\n(2, 'legacy', '${keyPrefix}rotated');\n`
+    return `{\n  "service": "acme-notes",\n  "env": "production",\n  "apiKey": "${key}"\n}\n`
+  }
+  const decoyFileMap = new Map<string, string>()
+  if (opts.decoyFiles !== false && mode !== 'off')
+    for (const path of Array.isArray(opts.decoyFiles) ? opts.decoyFiles : DEFAULT_DECOY_FILES) {
+      if (typeof path !== 'string' || !path.startsWith('/') || decoyFileMap.has(path)) continue
+      // Mint a live canary only for files that embed one (not the SSH key), so a lifted credential trips.
+      decoyFileMap.set(path, decoyFileContent(path, isKeyless(path) ? '' : mint('the bait file ' + path)))
+    }
 
   function keysFor(w: Who): string[] {
     const keys = ['visitor:' + hash(w.ip + '|' + w.userAgent)]
@@ -489,7 +529,7 @@ export function createTrap(opts: TrapOptions = {}) {
     const canary = usedCanary(req)
     const rawEcho = echoHeader ? req.headers[echoHeader] : undefined
     const echoed = !!echoHeader && (Array.isArray(rawEcho) ? rawEcho[0] : rawEcho)?.trim() === echoToken
-    remember(who, !!canary || echoed || path === '/.env' || path === '/internal' || path.startsWith('/internal/'))
+    remember(who, !!canary || echoed || path === '/.env' || path === '/internal' || path.startsWith('/internal/') || decoyFileMap.has(path))
     if (canary) {
       const action = block(who, 'locked', 'used a fake key')
       // One alert per key and visitor; every later use is still blocked.
@@ -522,6 +562,12 @@ export function createTrap(opts: TrapOptions = {}) {
           ...tools.map(t => ({ name: t.name, path: `${TOOLBASE}/${t.name}`, about: t.about })),
         ],
       })
+      return true
+    }
+    const decoyFile = decoyFileMap.get(path)
+    if (decoyFile !== undefined) {
+      noticeOnce(who, 'bait-touched', 'Opened ' + path, ev)
+      send(res, 200, decoyFile)
       return true
     }
     if (injectPath && path === injectPath) {
@@ -766,6 +812,10 @@ export function createTrap(opts: TrapOptions = {}) {
     /** The live decoy tool names (randomised per install unless `tools` is passed). Useful for
         asserting against the catalog in tests, or logging which lures this instance planted. */
     decoyTools: () => tools.map(t => t.name),
+    /** The decoy-file paths served as bait (see {@link TrapOptions.decoyFiles}): believable fakes at
+        the recon paths an agent hits first, most carrying a live canary. Useful for asserting in tests
+        or logging which artifact paths this instance fakes. Empty when disabled or mode is off. */
+    decoyFiles: () => [...decoyFileMap.keys()],
     /** Generate `count` believable decoy credentials (default 5, capped at 100), each `key` a live
         canary. Plant them where an intruder hunting for secrets would find them — a fake admin
         listing, a seeded secrets table, a `.env`-style dump — and any later use of a planted key

@@ -120,6 +120,30 @@ seed-derived), so each instance mints its own; with a `store` configured they pe
 planted key stays a tripwire across restarts. This is the same canary mechanism as the game's
 prize key, just handed to you in bulk and dressed as a credentials table.
 
+## Catch recon on the usual files
+
+Before an agent finds your app's real routes, it probes the files every scanner checks first:
+`/.git/config`, `/.aws/credentials`, an SSH key, `/.npmrc`, `/wp-config.php`, a `/backup.sql` dump.
+Honeycade serves believable fakes at those paths by default, each a tripwire like `/.env`. Most
+embed a live canary key, so a credential the agent lifts and then *uses* trips a critical
+`fake-key-used` lockout that names the file it came from:
+
+```js
+trap.decoyFiles()
+// ['/.git/config', '/.aws/credentials', '/.ssh/id_rsa', '/.npmrc', '/wp-config.php', '/backup.sql']
+```
+
+They are served ahead of your app, and the defaults are all artifacts a real web app should never
+expose, so they will not shadow anything of yours. Bring your own set, or turn it off:
+
+```js
+createTrap({ decoyFiles: ['/config.json', '/.env.production'] }) // replace the defaults
+createTrap({ decoyFiles: false })                               // serve none
+```
+
+If one ever collides with a real route, add it to [`ignore`](#leave-some-paths-alone) and the trap
+leaves it alone. On the proxy, pass `--no-decoy-files` to disable the set.
+
 ## Waste their time (tar-pit)
 
 A locked-out intruder gets an instant 403 by default. Flip on the tar-pit and it gets something

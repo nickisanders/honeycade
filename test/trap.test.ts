@@ -580,3 +580,53 @@ test('incident() is undefined for an unknown identity', async t => {
   await call('/.env')
   assert.equal(trap.incident('visitor:deadbeefdeadbeef'), undefined)
 })
+
+test('decoy files are served as believable bait and logged once', async t => {
+  const { trap, call } = await start(t)
+  const res = await call('/.git/config')
+  assert.equal(res.status, 200)
+  assert.match(await res.text(), /remote "origin"/)
+  await call('/.git/config')                             // a second read is the same bait
+  assert.deepEqual(trap.events().map(e => e.kind), ['bait-touched'])
+  assert.equal(trap.events()[0].severity, 'notice')
+  assert.equal((await call('/')).status, 200, 'reading a decoy file does not block')
+})
+
+test('a key lifted from a decoy file trips a critical lockout naming the file', async t => {
+  const { trap, call } = await start(t)
+  const body = await (await call('/.aws/credentials')).text()
+  const key = body.match(/aws_secret_access_key = (\S+)/)![1]
+  assert.equal((await call('/api/notes', { headers: { authorization: 'Bearer ' + key } })).status, 403)
+  const crit = trap.events().find(e => e.kind === 'fake-key-used')!
+  assert.equal(crit.severity, 'critical')
+  assert.match(crit.detail, /\/\.aws\/credentials/)
+})
+
+test('decoyFiles:false serves no decoy files', async t => {
+  const { trap, call } = await start(t, { decoyFiles: false })
+  assert.deepEqual(trap.decoyFiles(), [])
+  assert.equal((await call('/.git/config')).status, 404, 'it passes through to the app')
+  assert.equal(trap.events().length, 0)
+})
+
+test('a custom decoyFiles list replaces the defaults', async t => {
+  const { trap, call } = await start(t, { decoyFiles: ['/secret-config.json'] })
+  assert.deepEqual(trap.decoyFiles(), ['/secret-config.json'])
+  assert.equal((await call('/.git/config')).status, 404, 'a default path is no longer faked')
+  const key = (await (await call('/secret-config.json')).text()).match(/"apiKey": "(\S+?)"/)![1]
+  assert.equal((await call('/x', { headers: { authorization: 'Bearer ' + key } })).status, 403, 'its key is a live canary')
+})
+
+test('the SSH decoy carries no usable key', async t => {
+  const { trap, call } = await start(t)
+  assert.ok(trap.decoyFiles().includes('/.ssh/id_rsa'))
+  const body = await (await call('/.ssh/id_rsa')).text()
+  assert.match(body, /BEGIN OPENSSH PRIVATE KEY/)
+  assert.ok(!body.includes('acme_live_'), 'no live canary is embedded in a private-key file')
+})
+
+test('an ignored path is not faked even when it is a decoy file', async t => {
+  const { trap, call } = await start(t, { ignore: ['/.git/config'] })
+  assert.equal((await call('/.git/config')).status, 404, 'ignore wins over the decoy')
+  assert.equal(trap.events().length, 0)
+})

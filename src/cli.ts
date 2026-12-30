@@ -22,6 +22,8 @@ Options:
                  so it burns time and tokens. Bounded, and a real user never hits it.
   --ignore <p>   Leave this path (and everything under it) alone: never bait, block or
                  record it. Repeatable, e.g. --ignore /healthz --ignore /webhooks.
+  --no-decoy-files  Do not serve fake .git/config, cloud creds, .npmrc, etc. at the
+                 recon paths an agent probes first (on by default).
   -h, --help     Show this help.
 
 Examples:
@@ -46,6 +48,7 @@ let mode: Mode = 'full'
 let seed: string | undefined
 let quiet = false
 let tarpit = false
+let decoyFiles: boolean | undefined
 const ignore: string[] = []
 for (let i = 1; i < args.length; i++) {
   if (args[i] === '--port') port = Number(args[++i])
@@ -53,6 +56,7 @@ for (let i = 1; i < args.length; i++) {
   else if (args[i] === '--seed') { seed = args[++i]; if (!seed) { process.stderr.write('honeycade: --seed needs a value\n'); process.exit(1) } }
   else if (args[i] === '--quiet') quiet = true
   else if (args[i] === '--tarpit') tarpit = true
+  else if (args[i] === '--no-decoy-files') decoyFiles = false
   else if (args[i] === '--ignore') { const v = args[++i]; if (!v) { process.stderr.write('honeycade: --ignore needs a path\n'); process.exit(1) } ignore.push(v) }
   else { process.stderr.write(`honeycade: unknown argument "${args[i]}"\n`); process.exit(1) }
 }
@@ -60,7 +64,7 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) { process.stderr.write(
 if (mode !== 'off' && mode !== 'distract' && mode !== 'full') { process.stderr.write(`honeycade: --mode must be off, distract or full\n`); process.exit(1) }
 
 let proxy
-try { proxy = createProxy(target, { mode, seed, tarpit, ignore: ignore.length ? ignore : undefined, onEvent: quiet ? undefined : logAlert }) }
+try { proxy = createProxy(target, { mode, seed, tarpit, decoyFiles, ignore: ignore.length ? ignore : undefined, onEvent: quiet ? undefined : logAlert }) }
 catch { process.stderr.write(`honeycade: invalid target URL "${target}"\n`); process.exit(1) }
 
 await proxy.trap.ready

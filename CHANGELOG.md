@@ -4,6 +4,21 @@ All notable changes to Honeycade are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). While the project is pre-1.0, minor
 versions add features and stay backward compatible — existing code keeps working across them.
 
+## Unreleased
+
+### Added
+
+- **Decoy files (`decoyFiles`).** Believable fakes served at the filesystem-artifact paths an agent
+  or scanner probes first — `/.git/config`, `/.aws/credentials`, `/.ssh/id_rsa`, `/.npmrc`,
+  `/wp-config.php`, `/backup.sql`. Each is a `bait-touched` tripwire like `/.env`, and most embed a
+  live canary key, so a credential the intruder lifts and then uses trips a critical `fake-key-used`
+  lockout naming the file. On by default with a curated set a real web app should never expose; pass
+  `false` to disable or a `string[]` of your own paths. Read the effective paths from
+  `trap.decoyFiles()`. The proxy gets a matching `--no-decoy-files` flag.
+- **Reproducible benchmark (`npm run bench`).** A deterministic scripted intruder attacks the demo
+  and measures the trap (secrets taken with the trap off vs on, alarm and lockout timing, tar-pit
+  dwell). Runs in CI so the published numbers cannot silently rot. See `RESULTS.md`.
+
 ## 0.3.0 — 2026-12-29
 
 A backward-compatible release focused on operating Honeycade safely in production and turning an
