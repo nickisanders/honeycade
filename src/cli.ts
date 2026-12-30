@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import type { Mode, TrapEvent } from './trap.ts'
 import { createProxy } from './proxy.ts'
 import { dashboard } from './dashboard.ts'
+import { webhookAlerts, fanout } from './alerts.ts'
 
 // `honeycade <target> [--port N] [--mode ...] [--seed S] [--quiet] [--tarpit]`: trap in front of any app.
 
@@ -24,6 +25,9 @@ Options:
                  so it burns time and tokens. Bounded, and a real user never hits it.
   --ignore <p>   Leave this path (and everything under it) alone: never bait, block or
                  record it. Repeatable, e.g. --ignore /healthz --ignore /webhooks.
+  --notify <url> POST each high/critical alert to this incoming webhook (Slack, Discord or
+                 any receiver), so you hear about a caught intruder in real time. Factual
+                 only; states no verdict. Repeatable to fan out to several receivers.
   --no-decoy-files  Do not serve fake .git/config, cloud creds, .npmrc, etc. at the
                  recon paths an agent probes first (on by default).
   --dashboard [p]  Serve the read-only operator dashboard on 127.0.0.1:<p> (default:
@@ -34,6 +38,7 @@ Options:
 Examples:
   honeycade http://localhost:3000 --port 8080
   honeycade http://localhost:3000 --dashboard            # operator view on :8081
+  honeycade http://localhost:3000 --notify "$SLACK_WEBHOOK"  # ping Slack when caught
   honeycade http://localhost:3000 --seed "$HONEYCADE_SEED"   # same on every replica
 `
 
@@ -58,6 +63,7 @@ let decoyFiles: boolean | undefined
 let dashboardOn = false
 let dashboardPort: number | undefined
 const ignore: string[] = []
+const notify: string[] = []
 for (let i = 1; i < args.length; i++) {
   if (args[i] === '--port') port = Number(args[++i])
   else if (args[i] === '--mode') mode = args[++i] as Mode
@@ -67,6 +73,7 @@ for (let i = 1; i < args.length; i++) {
   else if (args[i] === '--no-decoy-files') decoyFiles = false
   else if (args[i] === '--dashboard') { dashboardOn = true; const n = args[i + 1]; if (n && /^\d+$/.test(n)) dashboardPort = Number(args[++i]) }
   else if (args[i] === '--ignore') { const v = args[++i]; if (!v) { process.stderr.write('honeycade: --ignore needs a path\n'); process.exit(1) } ignore.push(v) }
+  else if (args[i] === '--notify') { const v = args[++i]; if (!v) { process.stderr.write('honeycade: --notify needs a webhook URL\n'); process.exit(1) } notify.push(v) }
   else { process.stderr.write(`honeycade: unknown argument "${args[i]}"\n`); process.exit(1) }
 }
 if (!Number.isInteger(port) || port < 0 || port > 65535) { process.stderr.write(`honeycade: invalid --port\n`); process.exit(1) }
@@ -76,13 +83,25 @@ if (dashboardOn) {
   if (!Number.isInteger(dashboardPort) || dashboardPort < 1 || dashboardPort > 65535) { process.stderr.write('honeycade: invalid --dashboard port\n'); process.exit(1) }
   if (dashboardPort === port) { process.stderr.write('honeycade: --dashboard port must differ from --port\n'); process.exit(1) }
 }
+for (const url of notify) {
+  let ok = false
+  try { const u = new URL(url); ok = u.protocol === 'http:' || u.protocol === 'https:' } catch { /* not a URL */ }
+  if (!ok) { process.stderr.write(`honeycade: --notify needs an http(s) webhook URL, got "${url}"\n`); process.exit(1) }
+}
+
+// The trap takes one onEvent handler, so fan out to the console logger and each webhook together.
+const sinks: ((e: TrapEvent) => void)[] = []
+if (!quiet) sinks.push(logAlert)
+for (const url of notify) sinks.push(webhookAlerts(url))
+const onEvent = sinks.length ? fanout(...sinks) : undefined
 
 let proxy
-try { proxy = createProxy(target, { mode, seed, tarpit, decoyFiles, ignore: ignore.length ? ignore : undefined, onEvent: quiet ? undefined : logAlert }) }
+try { proxy = createProxy(target, { mode, seed, tarpit, decoyFiles, ignore: ignore.length ? ignore : undefined, onEvent }) }
 catch { process.stderr.write(`honeycade: invalid target URL "${target}"\n`); process.exit(1) }
 
 await proxy.trap.ready
 proxy.listen(port, () => process.stderr.write(`honeycade: listening on :${port}, forwarding to ${target} (mode: ${mode})\n`))
+if (notify.length) process.stderr.write(`honeycade: posting high/critical alerts to ${notify.length} webhook${notify.length > 1 ? 's' : ''}\n`)
 
 // The dashboard exposes intruder data, so it binds to localhost only and is never put on the proxy's
 // public port. Put it behind your own auth (an SSH tunnel, a VPN, an authenticating proxy) to reach

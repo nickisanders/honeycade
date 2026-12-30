@@ -347,7 +347,15 @@ npx honeycade http://localhost:3000 --dashboard   # app on :8080, dashboard on :
 ```
 
 It is unauthenticated and local only, so reach it over an SSH tunnel or a VPN rather than
-exposing the port. Running more than one replica behind a load balancer? Give them all the same `--seed`
+exposing the port. Add `--notify <url>` to POST every high/critical alert to an incoming webhook
+(Slack, Discord or anything that takes a JSON POST), so you hear about a catch without watching the
+dashboard (repeat it to fan out to several):
+
+```bash
+npx honeycade http://localhost:3000 --notify "$SLACK_WEBHOOK"
+```
+
+Running more than one replica behind a load balancer? Give them all the same `--seed`
 so they present one consistent honeypot (otherwise each process randomises its own layout and
 an attacker round-robins across mismatched bait paths):
 
@@ -421,6 +429,38 @@ To back any other store (Postgres, Supabase, DynamoDB), implement the small asyn
 `putCanary`, `putEvent`), each may be async. Writes are fire-and-forget, so a slow store never
 slows a response; `trap.ready` is the one thing to await before serving. `memoryStore()` is a
 reference implementation and the zero-config default.
+
+## Get paged when caught
+
+A honeypot only helps if someone hears it. `webhookAlerts` posts each alert to an incoming webhook
+so a catch reaches you in real time, not just the store or dashboard. Opt in via `onEvent`:
+
+```js
+import { createTrap, webhookAlerts } from 'honeycade'
+
+const trap = createTrap({ onEvent: webhookAlerts(process.env.ALERT_WEBHOOK) })
+```
+
+One body fits the common receivers: Slack reads `text`, Discord reads `content`, and anything
+generic reads the structured `event` (id, time, severity, kind, ip, user agent, detail, and the
+mitigation already taken). It is strictly factual: it states no verdict and takes no action of its
+own. It defaults to high and critical, so a routine scanner hitting `/.env` (a `notice`) never pages
+you; pass `{ min: 'notice' }` to forward everything, `{ min: 'critical' }` for confirmed lockouts
+only, or `{ headers }` for a receiver that needs an auth token. Delivery is fire-and-forget: it never
+delays or throws into the request path, and a bad response is logged and dropped.
+
+The trap takes one `onEvent` handler, so `fanout` runs several at once — log to the console, page a
+webhook and ship to a SIEM from the same trap:
+
+```js
+import { createTrap, webhookAlerts, siemAlerts, fanout } from 'honeycade'
+
+const trap = createTrap({
+  onEvent: fanout(e => console.log(e.kind, e.who.ip), webhookAlerts(url), siemAlerts()),
+})
+```
+
+On the proxy, no code: `npx honeycade http://localhost:3000 --notify "$SLACK_WEBHOOK"`.
 
 ## SIEM-friendly alerts
 

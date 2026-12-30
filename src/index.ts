@@ -1,7 +1,8 @@
 // Honeycade: a hidden game and fake records that catch, alert on and lock out AI agents.
 export { createTrap } from './trap.ts'
 export type { Mode, Severity, Who, TrapEvent, Block, Intruder, Incident, DecoyKey, TarpitOptions, Evidence, EvidenceOptions, IgnoreRule, TrapOptions, Trap } from './trap.ts'
-export { webhookAlerts } from './alerts.ts'
+export { webhookAlerts, fanout } from './alerts.ts'
+export type { WebhookOptions } from './alerts.ts'
 
 // Structured, SIEM-friendly alert output (ECS-shaped NDJSON), sibling to webhookAlerts.
 export { siemAlerts } from './siem.ts'

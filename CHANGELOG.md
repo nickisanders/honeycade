@@ -8,6 +8,13 @@ versions add features and stay backward compatible — existing code keeps worki
 
 ### Added
 
+- **Real-time webhook alerts, reworked.** `webhookAlerts(url, opts?)` now sends one body that renders
+  in Slack (`text`), Discord (`content`) and any generic receiver (a structured, factual `event`),
+  with a configurable severity threshold (default high, so routine scanner `notice`s never page you),
+  custom headers for an authenticated receiver, and a tunable timeout. A new `fanout(...sinks)`
+  composes several `onEvent` handlers, so one trap can log to the console, page a webhook and ship to
+  a SIEM at once. The proxy exposes it with `--notify <url>` (repeatable). The payload states no
+  verdict and takes no action of its own.
 - **Operator dashboard (`dashboard(trap)`).** A read-only, zero-dependency operator view as a single
   HTTP handler you mount behind your own auth. It serves a self-contained HTML page plus JSON
   endpoints (`…/data`, `…/incident/<id>`) and auto-refreshes: headline counts, the `intruders()`
