@@ -510,6 +510,28 @@ for (const step of story?.timeline ?? []) {
 }
 ```
 
+## See it live (dashboard)
+
+`dashboard(trap)` gives you a read-only operator view of all of the above as a single HTTP handler
+you mount wherever you like. It serves a self-contained HTML page (no build step, no external
+requests) plus two JSON endpoints, and auto-refreshes: headline counts, the `intruders()` table, and
+a click-through to each `incident()` timeline with its captured requests.
+
+```js
+import { createTrap, dashboard } from 'honeycade'
+
+const trap = createTrap()
+const panel = dashboard(trap, { title: 'Acme · security' })
+
+// Mount the whole subtree behind your own auth. It exposes intruder data, so never make it public.
+app.use('/admin/honeycade', requireAdmin, (req, res) => panel(req, res))
+```
+
+It is strictly factual, mirroring `intruders()` and `incident()`: it shows no verdict and offers no
+action (nothing on the page blocks or releases anyone, which the trap already does on its own). Every
+value it displays is written through the browser's `textContent`, so an intruder's own user agent or
+request path can never inject markup into your operator's screen.
+
 ## Try the demo
 
 The demo is a deliberately vulnerable app with a live dashboard, so you can watch an agent

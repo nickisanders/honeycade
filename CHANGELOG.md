@@ -4,6 +4,17 @@ All notable changes to Honeycade are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). While the project is pre-1.0, minor
 versions add features and stay backward compatible — existing code keeps working across them.
 
+## Unreleased
+
+### Added
+
+- **Operator dashboard (`dashboard(trap)`).** A read-only, zero-dependency operator view as a single
+  HTTP handler you mount behind your own auth. It serves a self-contained HTML page plus JSON
+  endpoints (`…/data`, `…/incident/<id>`) and auto-refreshes: headline counts, the `intruders()`
+  table, and a click-through to each `incident()` timeline with its captured requests. Strictly
+  factual like the methods it surfaces (no verdict, no action), and every displayed value is written
+  through the browser's `textContent`, so intruder-controlled strings can never inject markup.
+
 ## 0.4.0 — 2026-12-30
 
 A backward-compatible release that widens the bait surface and the canary net, and puts a

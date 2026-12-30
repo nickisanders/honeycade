@@ -18,3 +18,5 @@ export type { TrapStore, StoreSnapshot, RedisClient, RedisStoreOptions } from '.
 // Standalone reverse proxy: put Honeycade in front of any app, in any language, with no code change.
 export { createProxy } from './proxy.ts'
 export type { ProxyOptions, Proxy } from './proxy.ts'
+export { dashboard } from './dashboard.ts'
+export type { DashboardOptions } from './dashboard.ts'
