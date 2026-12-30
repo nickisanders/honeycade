@@ -339,7 +339,15 @@ honeycade [14:02:11] CRITICAL injection-header-echoed  203.0.113.9  Sent planted
 
 Use `--mode distract` to alert without locking anyone out, or `--mode off` to pass everything
 through. Add `--tarpit` to hold a locked agent on a slow drip of fake data instead of a flat 403
-(see [Waste their time](#waste-their-time-tar-pit)). Running more than one replica behind a load balancer? Give them all the same `--seed`
+(see [Waste their time](#waste-their-time-tar-pit)). Add `--dashboard` for the
+[operator view](#see-it-live-dashboard) on a side port, bound to localhost:
+
+```bash
+npx honeycade http://localhost:3000 --dashboard   # app on :8080, dashboard on :8081
+```
+
+It is unauthenticated and local only, so reach it over an SSH tunnel or a VPN rather than
+exposing the port. Running more than one replica behind a load balancer? Give them all the same `--seed`
 so they present one consistent honeypot (otherwise each process randomises its own layout and
 an attacker round-robins across mismatched bait paths):
 

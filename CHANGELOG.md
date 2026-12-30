@@ -13,7 +13,8 @@ versions add features and stay backward compatible — existing code keeps worki
   endpoints (`…/data`, `…/incident/<id>`) and auto-refreshes: headline counts, the `intruders()`
   table, and a click-through to each `incident()` timeline with its captured requests. Strictly
   factual like the methods it surfaces (no verdict, no action), and every displayed value is written
-  through the browser's `textContent`, so intruder-controlled strings can never inject markup.
+  through the browser's `textContent`, so intruder-controlled strings can never inject markup. The
+  proxy can serve it on a side port with `--dashboard [port]`, bound to localhost.
 
 ## 0.4.0 — 2026-12-30
 

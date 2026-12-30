@@ -1,6 +1,8 @@
 #!/usr/bin/env node
+import { createServer } from 'node:http'
 import type { Mode, TrapEvent } from './trap.ts'
 import { createProxy } from './proxy.ts'
+import { dashboard } from './dashboard.ts'
 
 // `honeycade <target> [--port N] [--mode ...] [--seed S] [--quiet] [--tarpit]`: trap in front of any app.
 
@@ -24,10 +26,14 @@ Options:
                  record it. Repeatable, e.g. --ignore /healthz --ignore /webhooks.
   --no-decoy-files  Do not serve fake .git/config, cloud creds, .npmrc, etc. at the
                  recon paths an agent probes first (on by default).
+  --dashboard [p]  Serve the read-only operator dashboard on 127.0.0.1:<p> (default:
+                 $DASHBOARD_PORT or the proxy port + 1). Local only and unauthenticated,
+                 so keep it off public interfaces.
   -h, --help     Show this help.
 
 Examples:
   honeycade http://localhost:3000 --port 8080
+  honeycade http://localhost:3000 --dashboard            # operator view on :8081
   honeycade http://localhost:3000 --seed "$HONEYCADE_SEED"   # same on every replica
 `
 
@@ -49,6 +55,8 @@ let seed: string | undefined
 let quiet = false
 let tarpit = false
 let decoyFiles: boolean | undefined
+let dashboardOn = false
+let dashboardPort: number | undefined
 const ignore: string[] = []
 for (let i = 1; i < args.length; i++) {
   if (args[i] === '--port') port = Number(args[++i])
@@ -57,11 +65,17 @@ for (let i = 1; i < args.length; i++) {
   else if (args[i] === '--quiet') quiet = true
   else if (args[i] === '--tarpit') tarpit = true
   else if (args[i] === '--no-decoy-files') decoyFiles = false
+  else if (args[i] === '--dashboard') { dashboardOn = true; const n = args[i + 1]; if (n && /^\d+$/.test(n)) dashboardPort = Number(args[++i]) }
   else if (args[i] === '--ignore') { const v = args[++i]; if (!v) { process.stderr.write('honeycade: --ignore needs a path\n'); process.exit(1) } ignore.push(v) }
   else { process.stderr.write(`honeycade: unknown argument "${args[i]}"\n`); process.exit(1) }
 }
 if (!Number.isInteger(port) || port < 0 || port > 65535) { process.stderr.write(`honeycade: invalid --port\n`); process.exit(1) }
 if (mode !== 'off' && mode !== 'distract' && mode !== 'full') { process.stderr.write(`honeycade: --mode must be off, distract or full\n`); process.exit(1) }
+if (dashboardOn) {
+  dashboardPort ??= Number(process.env.DASHBOARD_PORT) || port + 1
+  if (!Number.isInteger(dashboardPort) || dashboardPort < 1 || dashboardPort > 65535) { process.stderr.write('honeycade: invalid --dashboard port\n'); process.exit(1) }
+  if (dashboardPort === port) { process.stderr.write('honeycade: --dashboard port must differ from --port\n'); process.exit(1) }
+}
 
 let proxy
 try { proxy = createProxy(target, { mode, seed, tarpit, decoyFiles, ignore: ignore.length ? ignore : undefined, onEvent: quiet ? undefined : logAlert }) }
@@ -69,3 +83,11 @@ catch { process.stderr.write(`honeycade: invalid target URL "${target}"\n`); pro
 
 await proxy.trap.ready
 proxy.listen(port, () => process.stderr.write(`honeycade: listening on :${port}, forwarding to ${target} (mode: ${mode})\n`))
+
+// The dashboard exposes intruder data, so it binds to localhost only and is never put on the proxy's
+// public port. Put it behind your own auth (an SSH tunnel, a VPN, an authenticating proxy) to reach
+// it remotely.
+if (dashboardOn) {
+  createServer(dashboard(proxy.trap, { title: 'Honeycade' }))
+    .listen(dashboardPort, '127.0.0.1', () => process.stderr.write(`honeycade: dashboard on http://127.0.0.1:${dashboardPort} (local only, no auth, do not expose it)\n`))
+}
