@@ -4,7 +4,10 @@ All notable changes to Honeycade are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). While the project is pre-1.0, minor
 versions add features and stay backward compatible — existing code keeps working across them.
 
-## Unreleased
+## 0.4.0 — 2026-12-30
+
+A backward-compatible release that widens the bait surface and the canary net, and puts a
+reproducible benchmark behind the project's claims. Drop-in on top of 0.3.0.
 
 ### Added
 
@@ -22,6 +25,7 @@ versions add features and stay backward compatible — existing code keeps worki
   lockout naming the file. On by default with a curated set a real web app should never expose; pass
   `false` to disable or a `string[]` of your own paths. Read the effective paths from
   `trap.decoyFiles()`. The proxy gets a matching `--no-decoy-files` flag.
+
 - **Reproducible benchmark (`npm run bench`).** A deterministic scripted intruder attacks the demo
   and measures the trap (secrets taken with the trap off vs on, alarm and lockout timing, tar-pit
   dwell). Runs in CI so the published numbers cannot silently rot. See `RESULTS.md`.
