@@ -381,6 +381,25 @@ Because the proxy is the edge, the socket address is the real client, so no `tru
 tuning is needed. WebSocket upgrades are not proxied; the bait and plain HTTP are. A `target`
 with a base path (`http://host/api`) is prefixed to every forwarded request.
 
+### In Docker
+
+No Node on the box? The proxy ships as a container. Build it from the repo and run it in front of
+anything:
+
+```bash
+docker build -t honeycade .
+docker run -p 8080:8080 honeycade http://your-app:3000 --port 8080 --tarpit
+```
+
+Everything after the image name is the same CLI, so every flag above works. The image is node plus
+the compiled proxy and nothing else (Honeycade has no runtime dependencies), built as a non-root
+user. For a one-file setup that puts the proxy in front of your app on a private network and only
+publishes the edge port, there is a ready [`examples/docker-compose.yml`](examples/docker-compose.yml):
+
+```bash
+docker compose -f examples/docker-compose.yml up
+```
+
 ## Persistence (survive a restart, share across instances)
 
 By default all state lives in memory, so a restart clears blocks and alerts and separate

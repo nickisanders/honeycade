@@ -1,0 +1,24 @@
+# Put Honeycade in front of your app with one file.
+#
+# The app port is never published to the host: only Honeycade's edge port is. Every request hits the
+# trap first, and anything it does not answer is forwarded to the app over the compose network.
+#
+#   docker compose -f examples/docker-compose.yml up
+#   # then hit http://localhost:8080  (the app), http://localhost:8080/.env (the bait)
+#
+# Swap the `app` service for your own, and point `command` at its address on the compose network.
+services:
+  app:
+    # Stand-in app so this file runs as-is; replace with your own image or build.
+    image: nginxdemos/hello:plain-text
+    expose:
+      - "80" # visible to honeycade on the compose network, not published to the host
+
+  honeycade:
+    build: .. # build the image from the repo; swap for `image: <your-registry>/honeycade` once pushed
+    command: ["http://app:80", "--port", "8080", "--mode", "full", "--tarpit"]
+    ports:
+      - "8080:8080" # the public edge
+    restart: unless-stopped
+    depends_on:
+      - app

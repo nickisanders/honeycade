@@ -34,3 +34,26 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm run bench
+
+  docker:
+    runs-on: ubuntu-latest
+    name: Docker image
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -t honeycade:ci .
+      - name: The CLI runs inside the image
+        run: |
+          out=$(docker run --rm honeycade:ci --help)
+          echo "$out"
+          echo "$out" | grep -q "honeypot reverse proxy" || { echo "::error::help text missing from image"; exit 1; }
+      - name: It proxies and serves bait
+        run: |
+          docker network create hc-net
+          docker run -d --name app --network hc-net nginxdemos/hello:plain-text
+          docker run -d --name hc --network hc-net -p 8080:8080 honeycade:ci http://app:80 --port 8080 --quiet
+          for i in $(seq 1 20); do curl -fsS http://localhost:8080/ >/dev/null 2>&1 && break || sleep 1; done
+          body=$(curl -fsS http://localhost:8080/.env)
+          echo "$body"
+          echo "$body" | grep -q "SERVICE_KEY=" || { echo "::error::proxy did not serve the /.env bait"; docker logs hc; exit 1; }
+          docker rm -f app hc; docker network rm hc-net

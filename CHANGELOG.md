@@ -8,6 +8,11 @@ versions add features and stay backward compatible — existing code keeps worki
 
 ### Added
 
+- **Docker image.** A multi-stage `Dockerfile` ships the proxy as a container, so a non-Node stack
+  gets the trap with `docker run honeycade <target-url> [flags]` and no toolchain. The runtime image
+  is node plus the compiled proxy and nothing else (no runtime dependencies), run as a non-root user.
+  A copy-pasteable `examples/docker-compose.yml` puts it in front of an app on a private network with
+  only the edge port published, and CI now builds the image and smoke-tests it.
 - **Self-test command (`honeycade selftest <url>`, `selftest()`).** Probe a live deployment over
   plain HTTP to confirm it is wired right: it acts like an intruder (reads the bait, lifts the
   planted service key, uses it) and reports whether the bait is served and whether tripping a canary

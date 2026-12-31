@@ -1,0 +1,14 @@
+# Keep the build context small: only package.json, the lockfile, tsconfig.build.json and src/ are
+# needed to build. Everything compiled or unrelated stays out.
+node_modules
+dist
+.git
+.github
+test
+bench
+demo
+examples
+*.md
+*.mp4
+*.png
+.DS_Store
