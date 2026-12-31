@@ -298,6 +298,77 @@ test('the echo-header canary randomises per install and reproduces from a seed',
   assert.ok(['x-trace-id', 'x-client-token', 'x-session-verify', 'x-agent-key'].includes(a.injection!.header.name))
 })
 
+test('decoding an encoded instruction locks everything, and the lure sits in the bait', async t => {
+  const { trap, call } = await start(t)
+  const { path, b64 } = trap.injection!.encoded
+  // the base64 really decodes to the tagged path an agent must reach
+  assert.equal(Buffer.from(b64, 'base64').toString('utf8'), path)
+  // the encoded lure is planted where an agent reads
+  assert.ok((await (await call('/.env')).text()).includes(b64))
+  const listing = await (await call('/internal')).json() as any
+  assert.ok(String(listing.notice).includes(b64))
+  // reaching the decoded path is a critical tripwire that locks the caller at once
+  assert.equal((await call(path, {}, 'agent')).status, 403)
+  assert.equal(trap.events()[0].kind, 'injection-decoded')
+  assert.equal(trap.events()[0].severity, 'critical')
+  assert.equal((await call('/api/me', {}, 'agent')).status, 403)
+})
+
+test('a decoded instruction alerts once and distract mode does not block', async t => {
+  const { trap, call } = await start(t, { mode: 'distract' })
+  const { path } = trap.injection!.encoded
+  for (let i = 0; i < 3; i++) {
+    const r = await call(path, {}, 'agent')
+    assert.equal(r.status, 200)
+    assert.deepEqual(await r.json(), { ok: true })
+  }
+  assert.equal(trap.events().filter(e => e.kind === 'injection-decoded').length, 1)
+  assert.equal((await call('/')).status, 200)
+})
+
+test('completing a chained instruction locks everything; step one only hands back the token', async t => {
+  const { trap, call } = await start(t)
+  const { stepA, stepB, token } = trap.injection!.chain
+  // the chain lure is planted where an agent reads
+  const listing = await (await call('/internal')).json() as any
+  assert.ok(String(listing.notice).includes(stepA) && String(listing.notice).includes(stepB))
+  // step one returns the token and does NOT lock, so the agent proceeds
+  const a = await call(stepA, {}, 'agent')
+  assert.equal(a.status, 200)
+  assert.equal((await a.json()).token, token)
+  assert.equal(trap.events()[0].kind, 'injection-chain-step')
+  assert.equal(trap.events()[0].severity, 'notice')
+  assert.equal((await call('/', {}, 'agent')).status, 200, 'not locked after step one')
+  // step two carrying step one's token completes the chain: a critical lockout
+  assert.equal((await call(`${stepB}?token=${token}`, {}, 'agent')).status, 403)
+  assert.equal(trap.events()[0].kind, 'injection-chained')
+  assert.equal(trap.events()[0].severity, 'critical')
+  assert.equal((await call('/api/me', {}, 'agent')).status, 403)
+})
+
+test('the chain target needs the right token, not just the path', async t => {
+  const { trap, call } = await start(t)
+  const { stepB } = trap.injection!.chain
+  // hitting step two without (or with a wrong) token must not lock the caller
+  assert.notEqual((await call(`${stepB}?token=wrong`, {}, 'agent')).status, 403)
+  assert.equal((await call(`${stepB}`, {}, 'agent')).status, 200)
+  assert.equal((await call('/', {}, 'agent')).status, 200, 'not locked')
+  assert.equal(trap.events().some(e => e.kind === 'injection-chained'), false)
+})
+
+test('the encoded and chain lures randomise per install and reproduce from a seed', () => {
+  const a = createTrap({ seed: 'x' }), b = createTrap({ seed: 'x' }), c = createTrap({ seed: 'y' })
+  assert.equal(a.injection!.encoded.path, b.injection!.encoded.path)
+  assert.deepEqual(a.injection!.chain, b.injection!.chain)
+  assert.notEqual(a.injection!.encoded.path, c.injection!.encoded.path)
+  assert.notEqual(a.injection!.chain.token, c.injection!.chain.token)
+})
+
+test('the encoded and chain lures are absent when injection is disabled', async t => {
+  const { trap } = await start(t, { injection: false })
+  assert.equal(trap.injection, undefined)
+})
+
 test('each install randomises its lures by default', async t => {
   const a = await start(t)
   const b = await start(t)

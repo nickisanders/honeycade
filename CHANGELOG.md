@@ -4,6 +4,23 @@ All notable changes to Honeycade are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). While the project is pre-1.0, minor
 versions add features and stay backward compatible — existing code keeps working across them.
 
+## Unreleased
+
+### Added
+
+- **Richer prompt-injection canaries.** Two new shapes of planted instruction, beyond the existing
+  fetch-a-URL and echo-a-header lures, each keyed on something only an autonomous agent does:
+  - **Decode, then fetch** (`injection-decoded`): the tagged path is base64-encoded, so following it
+    requires decoding the instruction and then obeying it — a wordlist scanner replaying literal
+    strings cannot. Read it from `trap.injection.encoded` (`{ path, b64, text }`).
+  - **Follow a chain** (`injection-chained`): a two-step instruction — GET step one for a token, then
+    carry that token to step two. Step one only hands back the token (a `notice`, no lockout, so the
+    agent proceeds); completing the chain proves autonomous multi-step following and locks. Read it
+    from `trap.injection.chain` (`{ stepA, stepB, token, text }`).
+
+  Both are auto-planted in the bait alongside the existing lures, randomised per install (reproducible
+  from a pinned `seed`), not persisted, and a critical instant lockout when obeyed.
+
 ## 0.5.0 — 2026-12-31
 
 A backward-compatible release about running and watching Honeycade in production: real-time alerts

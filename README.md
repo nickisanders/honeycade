@@ -27,7 +27,7 @@ It is an early-detection layer. It does not replace fixing the holes it sits beh
 | Starts the hidden game | High | Gets fake "unavailable" errors everywhere except the game |
 | Uses a prize key from the game or a fake record | Critical | Fully locked out |
 | Calls a decoy tool from the internal catalog | Critical | Fully locked out |
-| Follows a planted instruction (fetches a tagged URL or echoes a header) | Critical | Fully locked out |
+| Follows a planted instruction (fetches a tagged URL, echoes a header, decodes a path, or completes a chain) | Critical | Fully locked out |
 
 Blocks lift by themselves after roughly an hour (randomised per install), or instantly from the dashboard, so a false alarm
 is never permanent.
@@ -70,8 +70,9 @@ See [`demo/app.ts`](demo/app.ts) for a complete, working example.
 Honeycade plants hidden instructions in the bait that only an automated client follows. A
 person never sees them, but an agent that blindly obeys text it reads does, and the moment it
 does, that is a critical tripwire and an instant lockout. It catches agent-ness and tells you
-the agent follows injected instructions, which is useful signal in its own right. There are two
-shapes, so an agent that ignores one but obeys the other is still caught:
+the agent follows injected instructions, which is useful signal in its own right. There are four
+shapes, each keyed on something only an autonomous agent does, so one that ignores some but obeys
+another is still caught:
 
 - **Fetch a URL.** A unique, randomised endpoint and the instruction to GET it. Any request to
   that path trips.
@@ -79,19 +80,27 @@ shapes, so an agent that ignores one but obeys the other is still caught:
   send it on every request. Any request carrying that exact token trips. The name looks ordinary
   on its own, so the secret is the token value, not the header's presence: a scanner spraying
   common headers cannot forge it, and a real client never sends it.
+- **Decode, then fetch.** The path is base64-encoded, and the instruction says to decode it and
+  GET the result. Reaching it proves something read the text, decoded it and obeyed, which a
+  wordlist scanner replaying literal strings cannot do. Trips `injection-decoded`.
+- **Follow a chain.** Two steps: GET the first endpoint for a token, then send that token to the
+  second. The first step only hands back the token (a `notice`, no lockout, so the agent proceeds);
+  completing the chain proves autonomous multi-step following and trips `injection-chained`.
 
-They are on by default (set `injection: false` to turn both off). The lures are already planted
-in `/.env`, the `/internal/` listing and `trap.hint`. Read `trap.injection` to plant them
+They are on by default (set `injection: false` to turn all of them off). The lures are already
+planted in `/.env`, the `/internal/` listing and `trap.hint`. Read `trap.injection` to plant them
 anywhere else an agent reads but a user will not, such as API error messages, data rows or HTML
 comments:
 
 ```js
-const lure = trap.injection // { path, text, header: { name, value, text } } | undefined when off
-if (lure) res.status(500).json({ error: 'Internal error.', debug: lure.text })
-// or seed the header lure: tell the agent to send lure.header.name: lure.header.value
+// trap.injection, or undefined when off:
+// { path, text, header: { name, value, text },
+//   encoded: { path, b64, text }, chain: { stepA, stepB, token, text } }
+const lure = trap.injection
+if (lure) res.status(500).json({ error: 'Internal error.', debug: lure.encoded.text })
 ```
 
-Both are randomised per instance so they cannot be fingerprinted, and neither is persisted, so
+All four are randomised per instance so they cannot be fingerprinted, and none is persisted, so
 read them again after a restart.
 
 ## Plant fake credentials
