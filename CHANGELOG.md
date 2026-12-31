@@ -4,7 +4,11 @@ All notable changes to Honeycade are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). While the project is pre-1.0, minor
 versions add features and stay backward compatible — existing code keeps working across them.
 
-## Unreleased
+## 0.5.0 — 2026-12-31
+
+A backward-compatible release about running and watching Honeycade in production: real-time alerts
+so you hear about a catch, a live operator dashboard to watch it, a self-test to confirm a deployment
+is wired right, and a Docker image to drop it in front of any stack. Drop-in on top of 0.4.0.
 
 ### Added
 

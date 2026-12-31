@@ -1,6 +1,6 @@
 {
   "name": "honeycade",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "A hidden game and fake records that catch, alert on, and lock out AI hacking agents.",
   "type": "module",
   "exports": {
