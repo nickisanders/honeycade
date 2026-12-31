@@ -599,6 +599,36 @@ purpose. Never deploy it.**
 | `DECOYS=0` | Turn off the fake records |
 | `ALERT_WEBHOOK_URL` | Slack-style webhook for high and critical alerts |
 
+## Check it from outside (selftest)
+
+The benchmark proves the mechanism in-process. To confirm a deployment you actually shipped is
+wired right, point the self-test at its public URL:
+
+```bash
+npx honeycade selftest https://staging.example.com
+```
+
+It acts like an intruder over plain HTTP: reads the bait, lifts the planted service key, and uses it
+to confirm the deployment locks the client out.
+
+```
+honeycade selftest  https://staging.example.com
+
+  ✓ .env bait                  served a fake env with a planted key (acme_live_…)
+  ✓ /internal catalog          served the fake internal tool catalog
+  ✓ decoy file (/.git/config)  served a believable fake .git/config
+  ✓ canary lockout             using the planted key locked this client out (…no longer the bait)
+
+PASS: bait is live and lockout engages.
+```
+
+It can only see what an outside client sees, so it checks that the bait is served and that tripping
+a canary locks it out; it cannot see the server-side alerts. After a run, check your dashboard or
+alert webhook to confirm each probe raised one, which is how you verify the whole chain end to end,
+notifications included. Prefer a staging URL: a real run briefly locks the testing IP out (the block
+expires on its own). Use `--safe` for a read-only run that checks the bait without tripping anything,
+or call `selftest(url)` from code for the structured report. Full options: `honeycade selftest --help`.
+
 ## Does it work?
 
 `npm run bench` runs a scripted intruder against the demo. With the trap on it takes

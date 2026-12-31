@@ -21,3 +21,7 @@ export { createProxy } from './proxy.ts'
 export type { ProxyOptions, Proxy } from './proxy.ts'
 export { dashboard } from './dashboard.ts'
 export type { DashboardOptions } from './dashboard.ts'
+
+// Probe a live deployment over HTTP to confirm the bait is served and lockout engages.
+export { selftest } from './selftest.ts'
+export type { SelftestOptions, SelftestReport, Check } from './selftest.ts'

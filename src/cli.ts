@@ -4,6 +4,7 @@ import type { Mode, TrapEvent } from './trap.ts'
 import { createProxy } from './proxy.ts'
 import { dashboard } from './dashboard.ts'
 import { webhookAlerts, fanout } from './alerts.ts'
+import { selftest } from './selftest.ts'
 
 // `honeycade <target> [--port N] [--mode ...] [--seed S] [--quiet] [--tarpit]`: trap in front of any app.
 
@@ -40,6 +41,32 @@ Examples:
   honeycade http://localhost:3000 --dashboard            # operator view on :8081
   honeycade http://localhost:3000 --notify "$SLACK_WEBHOOK"  # ping Slack when caught
   honeycade http://localhost:3000 --seed "$HONEYCADE_SEED"   # same on every replica
+
+Verify a running deployment:
+  honeycade selftest <url>   Probe a live deployment to confirm the bait is served and
+                             lockout engages. Run 'honeycade selftest --help' for options.
+`
+
+const SELFTEST_HELP = `honeycade selftest: probe a live deployment and report what it catches.
+
+Usage:
+  honeycade selftest <url> [--safe] [--ua <string>] [--timeout <ms>]
+
+Acts like an intruder against <url>: reads the bait, lifts the planted service key, and uses
+it to confirm the deployment locks the client out. Point it at a public URL that Honeycade is
+in front of. Prefer a staging URL: a real run briefly locks the testing IP out (the block
+expires on its own). It cannot see server-side alerts, so afterwards check your dashboard or
+alert webhook to confirm each probe raised one.
+
+Options:
+  --safe         Read-only: check the bait is served, but do not trip a canary or lock the IP.
+  --ua <s>       User-agent to send (default: honeycade-selftest).
+  --timeout <ms> Per-request timeout (default: 10000).
+  -h, --help     Show this help.
+
+Examples:
+  honeycade selftest https://staging.example.com
+  honeycade selftest https://staging.example.com --safe
 `
 
 // A concise, human-readable alert line (stderr, so it never mingles with the proxied response).
@@ -48,6 +75,39 @@ const logAlert = (e: TrapEvent) =>
   process.stderr.write(`honeycade [${e.at.slice(11, 19)}] ${e.severity.toUpperCase()} ${e.kind}  ${who(e.who)}  ${e.detail}  (${e.action})\n`)
 
 const args = process.argv.slice(2)
+
+// Subcommand: `honeycade selftest <url>` probes a live deployment instead of running a proxy.
+if (args[0] === 'selftest') {
+  const rest = args.slice(1)
+  if (!rest[0] || rest[0] === '-h' || rest[0] === '--help') {
+    process.stdout.write(SELFTEST_HELP)
+    process.exit(rest[0] ? 0 : 1)
+  }
+  const url = rest[0]
+  let validUrl = false
+  try { const u = new URL(url); validUrl = u.protocol === 'http:' || u.protocol === 'https:' } catch { /* not a URL */ }
+  if (!validUrl) { process.stderr.write(`honeycade: selftest needs an http(s) URL, got "${url}"\n`); process.exit(1) }
+  let lockout = true
+  let userAgent: string | undefined
+  let timeoutMs: number | undefined
+  for (let i = 1; i < rest.length; i++) {
+    if (rest[i] === '--safe') lockout = false
+    else if (rest[i] === '--ua') { userAgent = rest[++i]; if (!userAgent) { process.stderr.write('honeycade: --ua needs a value\n'); process.exit(1) } }
+    else if (rest[i] === '--timeout') { timeoutMs = Number(rest[++i]); if (!Number.isFinite(timeoutMs) || timeoutMs < 0) { process.stderr.write('honeycade: --timeout needs a non-negative number\n'); process.exit(1) } }
+    else { process.stderr.write(`honeycade: unknown selftest argument "${rest[i]}"\n`); process.exit(1) }
+  }
+  const mark = (ok: boolean | null) => (ok === null ? '•' : ok ? '\u2713' : '\u2717')
+  const report = await selftest(url, { lockout, userAgent, timeoutMs })
+  process.stdout.write(`\nhoneycade selftest  ${report.url}\n\n`)
+  for (const c of report.checks) process.stdout.write(`  ${mark(c.ok)} ${c.name.padEnd(26)} ${c.detail}\n`)
+  process.stdout.write(
+    `\n${report.ok ? 'PASS' : 'FAIL'}: ${report.baitLive ? 'bait is live' : 'bait was not served'}` +
+    `${report.lockoutWorks === true ? ' and lockout engages' : report.lockoutWorks === false ? ', but lockout did not engage' : ''}.\n`,
+  )
+  process.stdout.write('Note: this probe cannot see server-side alerts. Check your dashboard or alert\nwebhook to confirm each probe above raised (and delivered) an alert.\n\n')
+  process.exit(report.ok ? 0 : 1)
+}
+
 const target = args[0]
 if (!target || target === '-h' || target === '--help') {
   process.stdout.write(HELP)

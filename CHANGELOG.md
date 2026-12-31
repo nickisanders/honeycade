@@ -8,6 +8,13 @@ versions add features and stay backward compatible — existing code keeps worki
 
 ### Added
 
+- **Self-test command (`honeycade selftest <url>`, `selftest()`).** Probe a live deployment over
+  plain HTTP to confirm it is wired right: it acts like an intruder (reads the bait, lifts the
+  planted service key, uses it) and reports whether the bait is served and whether tripping a canary
+  locks the client out. It cannot see server-side alerts, so it points you at the dashboard or
+  webhook to confirm those. `--safe` runs read-only without tripping a lockout; the programmatic
+  `selftest()` returns a structured report. Reuses the benchmark's attack shape, pointed at a URL
+  instead of an in-process app.
 - **Real-time webhook alerts, reworked.** `webhookAlerts(url, opts?)` now sends one body that renders
   in Slack (`text`), Discord (`content`) and any generic receiver (a structured, factual `event`),
   with a configurable severity threshold (default high, so routine scanner `notice`s never page you),
