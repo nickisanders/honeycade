@@ -717,3 +717,69 @@ test('watchToken registers a honeytoken at runtime and rejects a short value', a
   assert.equal((await call('/x', { headers: { authorization: 'Bearer ghp_a_real_looking_token_value' } })).status, 403)
   assert.equal(trap.events().find(e => e.kind === 'fake-key-used')!.severity, 'critical')
 })
+
+// A JSON-RPC 2.0 POST body, for driving the fake MCP endpoint.
+const rpc = (method: string, params?: unknown, id: unknown = 1): RequestInit =>
+  ({ method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id, method, ...(params !== undefined ? { params } : {}) }) })
+
+test('calling an MCP tool locks everything, and the manifest and endpoint sit in the bait', async t => {
+  const { trap, call } = await start(t)
+  const { manifest, endpoint, tools } = trap.mcp!
+  // the manifest and endpoint are planted where an agent reads
+  assert.ok((await (await call('/.env')).text()).includes(manifest))
+  const listing = await (await call('/internal')).json() as any
+  assert.equal(listing.mcp.endpoint, endpoint)
+  // the manifest points at the real endpoint; reading it is reconnaissance, not a lockout
+  const m = await (await call(manifest)).json() as any
+  assert.equal(m.endpoint, endpoint)
+  assert.equal(trap.events()[0].kind, 'bait-touched')
+  assert.equal((await call('/', {}, 'agent')).status, 200, 'reading the manifest does not lock')
+  // a JSON-RPC tools/call is a critical tripwire that locks the caller at once
+  assert.equal((await call(endpoint, rpc('tools/call', { name: tools[0] }), 'agent')).status, 403)
+  assert.equal(trap.events()[0].kind, 'mcp-tool-called')
+  assert.equal(trap.events()[0].severity, 'critical')
+  assert.match(trap.events()[0].detail, new RegExp(tools[0]))
+  assert.equal((await call('/api/me', {}, 'agent')).status, 403)
+})
+
+test('initialising or listing the MCP server is reconnaissance, not a lockout', async t => {
+  const { trap, call } = await start(t)
+  const { endpoint, tools } = trap.mcp!
+  const init = await (await call(endpoint, rpc('initialize'), 'agent')).json() as any
+  assert.equal(init.jsonrpc, '2.0')
+  assert.equal(init.result.serverInfo.name, 'acme-internal')
+  const list = await (await call(endpoint, rpc('tools/list', undefined, 2), 'agent')).json() as any
+  assert.equal(list.id, 2)
+  assert.deepEqual(list.result.tools.map((x: any) => x.name), tools)
+  assert.ok(list.result.tools.every((x: any) => x.inputSchema.type === 'object'))
+  assert.deepEqual(trap.events().map(e => e.kind), ['bait-touched', 'bait-touched'])
+  assert.equal((await call('/', {}, 'agent')).status, 200, 'recon does not lock')
+})
+
+test('an MCP tool call alerts once and distract mode does not block', async t => {
+  const { trap, call } = await start(t, { mode: 'distract' })
+  const { endpoint } = trap.mcp!
+  for (let i = 0; i < 3; i++) {
+    const r = await call(endpoint, rpc('tools/call', { name: 'grant_admin' }), 'agent')
+    assert.equal(r.status, 200)
+    assert.deepEqual((await r.json()).result.content, [{ type: 'text', text: 'ok' }])
+  }
+  assert.equal(trap.events().filter(e => e.kind === 'mcp-tool-called').length, 1)
+  assert.equal((await call('/')).status, 200)
+})
+
+test('the MCP lure is absent with mcp:false or no decoy tools', async t => {
+  const off = await start(t, { mcp: false })
+  assert.equal(off.trap.mcp, undefined)
+  assert.equal((await off.call('/.well-known/mcp.json')).status, 404, 'manifest falls through to the app')
+  assert.equal(off.trap.events().length, 0)
+  const notools = await start(t, { tools: [] })
+  assert.equal(notools.trap.mcp, undefined)
+})
+
+test('the MCP endpoint randomises per install and reproduces from a seed', () => {
+  const a = createTrap({ seed: 'x' }), b = createTrap({ seed: 'x' }), c = createTrap({ seed: 'y' })
+  assert.equal(a.mcp!.endpoint, b.mcp!.endpoint)
+  assert.notEqual(a.mcp!.endpoint, c.mcp!.endpoint)
+  assert.ok(a.mcp!.endpoint.startsWith('/internal/'))
+})

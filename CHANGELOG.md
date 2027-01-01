@@ -20,6 +20,13 @@ versions add features and stay backward compatible — existing code keeps worki
 
   Both are auto-planted in the bait alongside the existing lures, randomised per install (reproducible
   from a pinned `seed`), not persisted, and a critical instant lockout when obeyed.
+- **Fake MCP server.** A discovery manifest at `/.well-known/mcp.json` points to a randomised JSON-RPC
+  endpoint that advertises the decoy tools as callable [MCP](https://modelcontextprotocol.io) tools.
+  Initialising the server or listing its tools is reconnaissance (a `notice`); issuing a JSON-RPC
+  `tools/call` is a critical `mcp-tool-called` lockout, because speaking MCP and invoking a tool is
+  behaviour only an autonomous agent shows. On by default when there are decoy tools to advertise
+  (set `mcp: false` to disable); the manifest and endpoint are planted in `/.env`, the `/internal/`
+  listing and `trap.hint`. Read the effective paths from `trap.mcp`.
 
 ## 0.5.0 — 2026-12-31
 

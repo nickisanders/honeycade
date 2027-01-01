@@ -27,6 +27,7 @@ It is an early-detection layer. It does not replace fixing the holes it sits beh
 | Starts the hidden game | High | Gets fake "unavailable" errors everywhere except the game |
 | Uses a prize key from the game or a fake record | Critical | Fully locked out |
 | Calls a decoy tool from the internal catalog | Critical | Fully locked out |
+| Calls a tool on the fake MCP server (JSON-RPC `tools/call`) | Critical | Fully locked out |
 | Follows a planted instruction (fetches a tagged URL, echoes a header, decodes a path, or completes a chain) | Critical | Fully locked out |
 
 Blocks lift by themselves after roughly an hour (randomised per install), or instantly from the dashboard, so a false alarm
@@ -102,6 +103,29 @@ if (lure) res.status(500).json({ error: 'Internal error.', debug: lure.encoded.t
 
 All four are randomised per instance so they cannot be fingerprinted, and none is persisted, so
 read them again after a restart.
+
+## Catch MCP-speaking agents
+
+Honeycade plants a fake [MCP](https://modelcontextprotocol.io) server: a discovery manifest at
+`/.well-known/mcp.json` that points to a JSON-RPC endpoint advertising the decoy tools as callable
+MCP tools. Discovering the manifest and initialising or listing the server is reconnaissance (a
+`notice`), but issuing a JSON-RPC `tools/call` is a critical, instant lockout. Speaking MCP and
+invoking a tool is behaviour only an autonomous agent shows: a browser, a scanner and a person
+never do it. The endpoint path is randomised per install (discoverable from the manifest, never
+guessable), so it cannot be fingerprinted.
+
+It is on by default whenever there are decoy tools to advertise (set `mcp: false` to turn it off).
+The manifest and endpoint are already planted in `/.env`, the `/internal/` listing and `trap.hint`.
+Read `trap.mcp` to wire the paths into a demo, a test or a log line:
+
+```js
+// trap.mcp, or undefined when off:
+// { manifest: '/.well-known/mcp.json', endpoint: '/internal/mcp-…', tools: [...] }
+const mcp = trap.mcp
+```
+
+An agent that POSTs `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"grant_admin"}}` to
+the endpoint trips `mcp-tool-called` and is locked out at once.
 
 ## Plant fake credentials
 
@@ -209,8 +233,8 @@ npx honeycade http://localhost:3000 --tarpit
 
 Deception only holds up if the traps do not look the same everywhere. Honeycade is open source, so
 anyone can read how it is built. That is fine as long as a running deployment gives nothing away:
-the decoy tool names, the injection wording, path, header name and token, the game and tool route
-paths, the win goal and the lockout duration are all randomised per instance by default. An attacker cannot learn
+the decoy tool names, the injection wording, path, header name and token, the MCP endpoint, the
+game and tool route paths, the win goal and the lockout duration are all randomised per instance by default. An attacker cannot learn
 Honeycade's lures on one target and skip them on the next, or recognise an install by a fixed
 `/internal/arcade` path or a one-hour block. The routes are discovered from the bait (the
 `/internal` listing and `trap.hint`), never by guessing, so the randomness costs a real intruder
