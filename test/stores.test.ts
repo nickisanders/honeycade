@@ -21,12 +21,18 @@ function fakeRedis() {
 }
 const anEvent = (id: string, sec: number) => ({ id, at: new Date(Date.UTC(2020, 0, 1, 0, 0, sec)).toISOString(), severity: 'notice' as const, kind: 'k', who: { ip: '1', userAgent: 'a' }, detail: 'd', action: 'logged' })
 
-function tmpFile(t: TestContext): string {
+function tmpFile(t: TestContext): { path: string; track: <S extends { flushed(): Promise<void> }>(store: S) => S } {
   const dir = mkdtempSync(join(tmpdir(), 'honeycade-'))
-  // A fire-and-forget fileStore write can still be landing when the test ends; maxRetries lets
-  // rmSync shrug off the ENOTEMPTY race that a concurrent write-then-rename briefly causes.
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
-  return join(dir, 'state.json')
+  const stores: { flushed(): Promise<void> }[] = []
+  // Await every tracked store's pending write-then-rename before removing the dir. A fire-and-forget
+  // fileStore write still in flight (e.g. the bait canary a "restart" store mints on construction,
+  // which flushes after trap.ready but is never awaited by the test) would otherwise repopulate the
+  // dir and make rmSync throw ENOTEMPTY. maxRetries stays as a belt-and-suspenders for any straggler.
+  t.after(async () => {
+    await Promise.allSettled(stores.map(s => s.flushed()))
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+  return { path: join(dir, 'state.json'), track: s => { stores.push(s); return s } }
 }
 
 const who = { ip: '10.0.0.1', userAgent: 'agent' }
@@ -91,23 +97,23 @@ test('a canary loaded from the store is still a tripwire after restart', async t
 })
 
 test('fileStore persists to disk and survives a fresh process-like restart', async t => {
-  const path = tmpFile(t)
-  const storeA = fileStore(path)
+  const { path, track } = tmpFile(t)
+  const storeA = track(fileStore(path))
   const trapA = createTrap({ moveDelayMs: 0, store: storeA })
   await trapA.ready
   trapA.touchedDecoy(who, 'note 1')
   await storeA.flushed() // wait for the serialized disk writes to land
 
   // Simulate a restart: a new store + trap reading the same file.
-  const trapB = createTrap({ moveDelayMs: 0, store: fileStore(path) })
+  const trapB = createTrap({ moveDelayMs: 0, store: track(fileStore(path)) })
   await trapB.ready
   assert.equal(trapB.blocks().length, 1, 'block restored from disk')
   assert.equal(trapB.events().length, 1, 'alert restored from disk')
 })
 
 test('fileStore.load tolerates a missing file', async t => {
-  const path = tmpFile(t)
-  const store = fileStore(path)
+  const { path, track } = tmpFile(t)
+  const store = track(fileStore(path))
   const snap = await store.load()
   assert.deepEqual(snap, { blocks: [], canaries: [], events: [] })
 })
